@@ -1,7 +1,8 @@
 
 import React, { useMemo, useState } from 'react';
 import { AppState, PaymentStatus, Transaction } from '../types';
-import { formatCurrency, formatDate, generateWhatsAppLink, getTodayDateString, generateReminderLink, generateSmartBillLink, getOutstandingBreakdown, generateDetailedReminderLink, downloadPDF, calculateExpectedTotalBefore, calculateMaintenanceForMonth, getTransactionsForMonth, parseMonthsFromRemarks } from '../utils/helpers';
+import { formatCurrency, formatDate, generateWhatsAppLink, getTodayDateString, generateReminderLink, generateSmartBillLink, getOutstandingBreakdown, generateDetailedReminderLink, calculateExpectedTotalBefore, calculateMaintenanceForMonth, getTransactionsForMonth, parseMonthsFromRemarks } from '../utils/helpers';
+import { exportVectorPDF, formatPdfCurrency, formatPdfDate, formatPdfShortDate } from '../utils/pdfExport';
 import { Users, Clock, AlertCircle, Share2, Edit2, Calendar, Download, MessageCircle, FileText, CheckCircle2, CalendarDays, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Sparkles } from 'lucide-react';
 import { MAINTENANCE_AMOUNT } from '../constants';
 
@@ -221,16 +222,371 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     ).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
   }, [state.transactions, bankTransferMonth]);
 
+  const getUnpaidMonthAmount = (flat: AppState['flats'][number], monthStr: string) => {
+    const ob = state.outstandingBalances?.find(
+      (b) => (b.flatId === flat.id || b.flatId === flat.flatNumber) && b.month === monthStr
+    );
+    if (ob) return ob.amount;
+    const [yr, mo] = monthStr.split('-');
+    return calculateMaintenanceForMonth(flat, parseInt(yr, 10), parseInt(mo, 10));
+  };
+
   const handleDownload = () => {
-    let fileName = '';
-    if (activeTab === 'DAILY') fileName = `Collection_Report_${fromDate}_to_${toDate}.pdf`;
-    else if (activeTab === 'UNPAID') fileName = `Unpaid_List_${unpaidMonth}.pdf`;
-    else if (activeTab === 'BILLING') fileName = `Demand_Notice_${billingMonth}.pdf`;
-    else if (activeTab === 'BANK_TRANSFER') fileName = `Bank_Transfer_Report_${bankTransferMonth}.pdf`;
-    else fileName = `Audit_Report_${auditYear}.pdf`;
-    
-    // Explicitly target the printable-section container
-    downloadPDF('printable-section', fileName);
+    const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+    if (activeTab === 'DAILY') {
+      exportVectorPDF({
+        filename: `Collection_Report_${fromDate}_to_${toDate}.pdf`,
+        title: 'Collection Report',
+        subtitle: `Period: ${formatPdfDate(fromDate)} to ${formatPdfDate(toDate)}`,
+        summary: [
+          { label: 'Receipts Issued', value: `${rangeReport.length}` },
+          { label: 'Total Collection', value: formatPdfCurrency(rangeTotal) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: 'Recpt', width: 18 },
+              { header: 'Date', width: 22 },
+              { header: 'Flat', width: 20 },
+              { header: 'Owner / Remarks' },
+              { header: 'Mode', width: 18, align: 'center' },
+              { header: 'Amount', width: 28, align: 'right' },
+            ],
+            rows: rangeReport.map((t) => [
+              `#${t.receiptNo}`,
+              formatPdfShortDate(t.date),
+              t.flatNumber,
+              t.remarks ? `${t.ownerName || '-'}\n${t.remarks}` : (t.ownerName || '-'),
+              t.paymentMode || 'CASH',
+              formatPdfCurrency(t.amount),
+            ]),
+            foot: rangeReport.length > 0
+              ? [['', '', '', `Total (${rangeReport.length} Receipts Issued)`, '', formatPdfCurrency(rangeTotal)]]
+              : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'OUTSTANDING') {
+      const outstandingData = state.flats
+        .map((flat) => {
+          const flatOutstanding = (state.outstandingBalances || [])
+            .filter((ob) => ob.flatId === flat.id || ob.flatId === flat.flatNumber)
+            .sort((a, b) => a.month.localeCompare(b.month));
+
+          const arrears = flatOutstanding.reduce((sum, ob) => sum + ob.amount, 0);
+          const monthsText = flatOutstanding
+            .map((ob) => {
+              const [yr, mStr] = ob.month.split('-');
+              const mIdx = parseInt(mStr, 10) - 1;
+              return `${MONTHS_SHORT[mIdx] || mStr} ${yr.slice(2)} (${Math.round(ob.amount)})`;
+            })
+            .join(', ');
+
+          return { ...flat, arrears, monthsCount: flatOutstanding.length, monthsText };
+        })
+        .filter((f) => f.arrears > 0)
+        .sort((a, b) => b.arrears - a.arrears || a.flatNumber.localeCompare(b.flatNumber));
+
+      const totalOutstanding = outstandingData.reduce((sum, f) => sum + f.arrears, 0);
+
+      exportVectorPDF({
+        filename: `Consolidated_Outstanding_${getTodayDateString()}.pdf`,
+        title: 'Consolidated Outstanding Report',
+        subtitle: `As of: ${formatPdfDate(getTodayDateString())}`,
+        summary: [
+          { label: 'Pending Flats', value: `${outstandingData.length} / ${state.flats.length}` },
+          { label: 'Total Outstanding', value: formatPdfCurrency(totalOutstanding) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: '#', width: 10, align: 'center' },
+              { header: 'Flat', width: 20 },
+              { header: 'Owner Name', width: 48 },
+              { header: 'Pending Months Breakdown' },
+              { header: 'Outstanding', width: 28, align: 'right' },
+            ],
+            rows: outstandingData.map((f, idx) => [
+              idx + 1,
+              f.flatNumber,
+              f.ownerName || '-',
+              f.monthsText,
+              formatPdfCurrency(f.arrears),
+            ]),
+            foot: outstandingData.length > 0
+              ? [['', '', '', `Total Outstanding (${outstandingData.length} Flats)`, formatPdfCurrency(totalOutstanding)]]
+              : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'OWNERS' || activeTab === 'TENANTS') {
+      const isTenants = activeTab === 'TENANTS';
+      const filteredFlats = [...state.flats]
+        .filter((f) => (isTenants ? f.isRented : !f.isRented))
+        .sort((a, b) => a.flatNumber.localeCompare(b.flatNumber));
+
+      exportVectorPDF({
+        filename: `${isTenants ? 'Rental' : 'Owner'}_Directory_${getTodayDateString()}.pdf`,
+        title: isTenants ? 'Rental Directory' : 'Owner Directory',
+        subtitle: `As of: ${formatPdfDate(getTodayDateString())}  |  Total: ${filteredFlats.length} Flats`,
+        sections: [
+          {
+            columns: isTenants
+              ? [
+                  { header: '#', width: 10, align: 'center' },
+                  { header: 'Flat', width: 20 },
+                  { header: 'Owner Name', width: 48 },
+                  { header: 'Tenant Name', width: 48 },
+                  { header: 'Contact (Tenant / Owner)' },
+                ]
+              : [
+                  { header: '#', width: 10, align: 'center' },
+                  { header: 'Flat', width: 20 },
+                  { header: 'Owner Name', width: 64 },
+                  { header: 'Mobile', width: 32 },
+                  { header: 'Email' },
+                ],
+            rows: filteredFlats.map((f, idx) =>
+              isTenants
+                ? [
+                    idx + 1,
+                    f.flatNumber,
+                    f.ownerName || '-',
+                    f.tenantName || '-',
+                    [f.tenantMobile, f.mobile].filter(Boolean).join(' / ') || '-',
+                  ]
+                : [
+                    idx + 1,
+                    f.flatNumber,
+                    f.ownerName || '-',
+                    f.mobile || '-',
+                    f.email || '-',
+                  ]
+            ),
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'UNPAID') {
+      const monthLabel = new Date(unpaidMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const totalPending = unpaidFlats.reduce((sum, flat) => sum + getUnpaidMonthAmount(flat, unpaidMonth), 0);
+
+      exportVectorPDF({
+        filename: `Pending_Payments_${unpaidMonth}.pdf`,
+        title: 'Pending Payments List',
+        subtitle: `Month: ${monthLabel}`,
+        summary: [
+          { label: 'Unpaid Flats', value: `${unpaidFlats.length} / ${state.flats.length}` },
+          { label: 'Total Pending', value: formatPdfCurrency(totalPending) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: '#', width: 12, align: 'center' },
+              { header: 'Flat', width: 22 },
+              { header: 'Owner Name' },
+              { header: 'Mobile', width: 34 },
+              { header: 'Due Amount', width: 30, align: 'right' },
+            ],
+            rows: unpaidFlats.map((flat, idx) => [
+              idx + 1,
+              flat.flatNumber,
+              flat.ownerName || '-',
+              flat.mobile || '-',
+              formatPdfCurrency(getUnpaidMonthAmount(flat, unpaidMonth)),
+            ]),
+            foot: unpaidFlats.length > 0
+              ? [['', '', `Total Pending (${unpaidFlats.length} Flats)`, '', formatPdfCurrency(totalPending)]]
+              : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'BILLING') {
+      const formattedMonth = new Date(billingMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const totalInvoiced = billingData.reduce((acc, f) => acc + f.currentMonthDue, 0);
+      const totalArrears = billingData.reduce((acc, f) => acc + f.previousArrears, 0);
+      const grandTotalDue = billingData.reduce((acc, f) => acc + f.totalPayable, 0);
+
+      exportVectorPDF({
+        filename: `Demand_Notice_${billingMonth}.pdf`,
+        title: 'Demand Notice & Monthly Invoices',
+        subtitle: `Billing Month: ${formattedMonth} (Generated on 1st of Month)`,
+        summary: [
+          { label: 'Current Month Due', value: formatPdfCurrency(totalInvoiced) },
+          { label: 'Past Arrears', value: formatPdfCurrency(totalArrears) },
+          { label: 'Total Receivable', value: formatPdfCurrency(grandTotalDue) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: 'Flat', width: 20 },
+              { header: 'Owner / Resident' },
+              { header: 'Rate', width: 28 },
+              { header: 'Arrears', width: 26, align: 'right' },
+              { header: 'Current', width: 26, align: 'right' },
+              { header: 'Total Due', width: 28, align: 'right' },
+            ],
+            rows: billingData.map((flat) => [
+              flat.flatNumber,
+              flat.ownerName || '-',
+              flat.isRented ? 'Rented (2,800)' : 'Owner (2,500)',
+              flat.previousArrears > 0 ? formatPdfCurrency(flat.previousArrears) : '-',
+              flat.isBillingMonthPaid ? 'Paid' : formatPdfCurrency(flat.currentMonthDue),
+              formatPdfCurrency(flat.totalPayable),
+            ]),
+            foot: [
+              [
+                '',
+                `Grand Total (${billingData.length} Flats)`,
+                '',
+                formatPdfCurrency(totalArrears),
+                formatPdfCurrency(totalInvoiced),
+                formatPdfCurrency(grandTotalDue),
+              ],
+            ],
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'ADVANCE') {
+      const formattedMonth = new Date(advanceMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      exportVectorPDF({
+        filename: `Advance_Payments_${advanceMonth}.pdf`,
+        title: 'Advance Payments Report',
+        subtitle: `Paid in ${formattedMonth} for Future Months`,
+        summary: [
+          { label: 'Members Paid Advance', value: `${advanceReport.length}` },
+          { label: 'Total Advance Collected', value: formatPdfCurrency(totalAdvanceAmount) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: 'Recpt', width: 18 },
+              { header: 'Flat', width: 20 },
+              { header: 'Owner / Member', width: 46 },
+              { header: 'Date', width: 22 },
+              { header: 'Advance Months Covered' },
+              { header: 'Advance Amt', width: 28, align: 'right' },
+            ],
+            rows: advanceReport.map((item) => [
+              `#${item.transaction.receiptNo}`,
+              item.flatNumber,
+              item.ownerName || '-',
+              formatPdfShortDate(item.paymentDate),
+              item.advanceMonthsStr,
+              formatPdfCurrency(item.advanceAmount),
+            ]),
+            foot: advanceReport.length > 0
+              ? [['', '', '', '', `Total Advance (${advanceReport.length} Members)`, formatPdfCurrency(totalAdvanceAmount)]]
+              : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'BANK_TRANSFER') {
+      const monthLabel = new Date(bankTransferMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const totalBankTransfers = bankTransferData.reduce((sum, t) => sum + t.amount, 0);
+
+      exportVectorPDF({
+        filename: `Bank_Transfer_Report_${bankTransferMonth}.pdf`,
+        title: 'Bank Transfer Report',
+        subtitle: `Month: ${monthLabel}`,
+        summary: [
+          { label: 'Bank Transfers', value: `${bankTransferData.length}` },
+          { label: 'Total Bank Receipt', value: formatPdfCurrency(totalBankTransfers) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: '#', width: 10, align: 'center' },
+              { header: 'Recpt', width: 18 },
+              { header: 'Date', width: 24 },
+              { header: 'Flat', width: 20 },
+              { header: 'Owner Name' },
+              { header: 'Amount', width: 30, align: 'right' },
+            ],
+            rows: bankTransferData.map((t, idx) => [
+              idx + 1,
+              `#${t.receiptNo}`,
+              formatPdfShortDate(t.date),
+              t.flatNumber,
+              t.ownerName || '-',
+              formatPdfCurrency(t.amount),
+            ]),
+            foot: bankTransferData.length > 0
+              ? [['', '', '', '', `Total Bank Transfers (${bankTransferData.length})`, formatPdfCurrency(totalBankTransfers)]]
+              : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
+    // AUDIT
+    const surplus = auditData.totalIncome - auditData.totalExpense;
+    const incomeRows: (string | number)[][] = [
+      ['Maintenance Collection', formatPdfCurrency(auditData.maintenanceIncome)],
+      ['Hall Bookings', formatPdfCurrency(auditData.hallIncome)],
+      ...auditData.otherIncomeRecords.map((r) => [
+        r.description ? `${r.category} (${r.description})` : r.category,
+        formatPdfCurrency(r.amount),
+      ]),
+    ];
+    const expenseRows: (string | number)[][] = Object.entries(auditData.expenseGroups).map(([cat, amt]) => [
+      cat,
+      formatPdfCurrency(amt),
+    ]);
+
+    exportVectorPDF({
+      filename: `Audit_Report_${auditYear}.pdf`,
+      title: 'Income & Expenditure Statement',
+      subtitle: `Financial Year: ${auditYear}`,
+      summary: [
+        { label: 'Total Income', value: formatPdfCurrency(auditData.totalIncome) },
+        { label: 'Total Expenditure', value: formatPdfCurrency(auditData.totalExpense) },
+        { label: surplus >= 0 ? 'Net Surplus' : 'Net Deficit', value: formatPdfCurrency(surplus) },
+      ],
+      sections: [
+        {
+          sectionTitle: 'Income',
+          columns: [
+            { header: 'Particulars' },
+            { header: 'Amount', width: 42, align: 'right' },
+          ],
+          rows: incomeRows,
+          foot: [['Total Income', formatPdfCurrency(auditData.totalIncome)]],
+        },
+        {
+          sectionTitle: 'Expenditure',
+          columns: [
+            { header: 'Category' },
+            { header: 'Amount', width: 42, align: 'right' },
+          ],
+          rows: expenseRows,
+          foot: [['Total Expenditure', formatPdfCurrency(auditData.totalExpense)]],
+        },
+      ],
+      callout: {
+        label: 'Surplus / (Deficit)',
+        value: formatPdfCurrency(surplus),
+      },
+    });
   };
 
   const copyBroadcastNumbers = () => {
@@ -385,7 +741,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                             <Edit2 size={14} />
                           </button>
                         )}
-                        <a href={generateWhatsAppLink(t.mobile, t.receiptNo, t.ownerName, t.flatNumber, t.amount, formatDate(t.date))} target="_blank" rel="noreferrer" className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors">
+                        <a href={generateWhatsAppLink(t.mobile, t.receiptNo, t.ownerName, t.flatNumber, t.amount, formatDate(t.date), t.remarks)} target="_blank" rel="noreferrer" className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors">
                             <Share2 size={14} />
                         </a>
                     </div>
@@ -405,26 +761,15 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
         </div>
         
         {/* PRINT FOOTER */}
-        <div className="hidden print:block mt-20">
-            <div className="flex justify-between px-10">
-                <div className="text-center">
-                    <div className="w-32 border-t border-black mb-1"></div>
-                    <p className="text-xs font-bold uppercase">Treasurer Signature</p>
-                </div>
-                <div className="text-center">
-                    <div className="w-32 border-t border-black mb-1"></div>
-                    <p className="text-xs font-bold uppercase">Chairman Signature</p>
-                </div>
-            </div>
-            <p className="text-center text-[8px] text-slate-500 mt-10">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
+        <div className="hidden print:block mt-8">
+            <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
         </div>
     </div>
   );
 
   const renderUnpaidList = () => {
     const totalPendingAmountForMonth = unpaidFlats.reduce((sum, flat) => {
-        const monthYear = unpaidMonth.split('-');
-        return sum + calculateMaintenanceForMonth(flat, parseInt(monthYear[0]), parseInt(monthYear[1]));
+        return sum + getUnpaidMonthAmount(flat, unpaidMonth);
     }, 0);
 
     return (
@@ -484,11 +829,11 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                <div className="w-20 shrink-0 font-black text-slate-800 dark:text-white print:text-black">{flat.flatNumber}</div>
                <div className="flex-1 px-2 break-words text-slate-600 dark:text-slate-300 print:text-black font-medium">{flat.ownerName || '-'}</div>
                <div className="w-24 shrink-0 text-right font-black text-red-600 dark:text-red-400 print:text-black">
-                  {formatCurrency(calculateMaintenanceForMonth(flat, parseInt(unpaidMonth.split('-')[0]), parseInt(unpaidMonth.split('-')[1])))}
+                  {formatCurrency(getUnpaidMonthAmount(flat, unpaidMonth))}
                </div>
                <div className="w-10 shrink-0 flex justify-center no-print">
                    {flat.mobile && (
-                     <a href={generateReminderLink(flat.mobile, flat.ownerName, flat.flatNumber, calculateMaintenanceForMonth(flat, parseInt(unpaidMonth.split('-')[0]), parseInt(unpaidMonth.split('-')[1])))} target="_blank" rel="noreferrer" className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors" title="Send WhatsApp Reminder">
+                     <a href={generateReminderLink(flat.mobile, flat.ownerName, flat.flatNumber, getUnpaidMonthAmount(flat, unpaidMonth))} target="_blank" rel="noreferrer" className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors" title="Send WhatsApp Reminder">
                         <MessageCircle size={18} />
                      </a>
                    )}
@@ -510,6 +855,11 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
              <div className="p-12 text-center text-slate-400 font-bold italic">Congratulations! No pending payments for {new Date(unpaidMonth + '-01').toLocaleDateString('en-IN', { month: 'long' })}.</div>
           )}
         </div>
+       </div>
+
+       {/* PRINT FOOTER */}
+       <div className="hidden print:block mt-8">
+           <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
        </div>
     </div>
   )};
@@ -619,36 +969,41 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
         </div>
         
         {/* PRINT FOOTER */}
-        <div className="hidden print:block mt-20">
-            <div className="flex justify-between px-10">
-                <div className="text-center">
-                    <div className="w-32 border-t border-black mb-1"></div>
-                    <p className="text-xs font-bold uppercase">Treasurer Signature</p>
-                </div>
-                <div className="text-center">
-                    <div className="w-32 border-t border-black mb-1"></div>
-                    <p className="text-xs font-bold uppercase">Chairman Signature</p>
-                </div>
-            </div>
-            <p className="text-center text-[8px] text-slate-500 mt-10">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
+        <div className="hidden print:block mt-8">
+            <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
         </div>
     </div>
   );
 
-  const renderBillingReport = () => {
+   const renderBillingReport = () => {
     const formattedMonth = new Date(billingMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
     
+    const totalInvoiced = billingData.reduce((acc, f) => acc + f.currentMonthDue, 0);
+    const totalArrears = billingData.reduce((acc, f) => acc + f.previousArrears, 0);
+    const grandTotalDue = billingData.reduce((acc, f) => acc + f.totalPayable, 0);
+
     return (
       <div className="space-y-6">
          <div className="flex justify-between items-center no-print">
           <div>
-              <h2 className="text-lg font-bold text-slate-800 dark:text-white">Demand Notice</h2>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">Monthly Billing</p>
+              <h2 className="text-lg font-bold text-slate-800 dark:text-white">Demand Notice & Invoices</h2>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">Auto Monthly Invoicing (1st of Every Month)</p>
           </div>
           <button onClick={handleDownload} className="flex items-center space-x-2 text-white bg-blue-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 shadow-md transition-colors">
               <Download size={14} />
               <span className="hidden sm:inline">Export PDF</span>
           </button>
+         </div>
+
+         {/* Monthly Rates Banner */}
+         <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs no-print">
+            <div className="flex items-center space-x-2">
+              <span className="w-2 h-2 rounded-full bg-blue-600"></span>
+              <span className="font-bold text-slate-800 dark:text-slate-200">Invoice Rate Rule:</span>
+              <span className="bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800 font-semibold text-blue-700 dark:text-blue-300">Owner Staying: ₹2,500/mo</span>
+              <span className="bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 font-semibold text-amber-700 dark:text-amber-300">Rented Flat: ₹2,800/mo</span>
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Generated on 1st • Due by 10th of every month</span>
          </div>
 
          {/* Month Selector for Billing */}
@@ -657,7 +1012,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                   <ChevronLeft size={20} className="text-slate-600 dark:text-slate-300" />
               </button>
               <div className="text-center">
-                  <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest block">Billing Month</span>
+                  <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest block">Invoice Billing Month</span>
                   <span className="font-bold text-slate-800 dark:text-white uppercase">{formattedMonth}</span>
               </div>
               <button onClick={handleNextBillingMonth} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
@@ -665,10 +1020,26 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
               </button>
          </div>
 
+         {/* Summary Cards */}
+         <div className="grid grid-cols-3 gap-3 no-print">
+            <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+              <p className="text-[10px] uppercase font-bold text-slate-400">Current Month</p>
+              <p className="text-base font-black text-slate-800 dark:text-white mt-0.5">{formatCurrency(totalInvoiced)}</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+              <p className="text-[10px] uppercase font-bold text-slate-400">Past Arrears</p>
+              <p className="text-base font-black text-red-600 dark:text-red-400 mt-0.5">{formatCurrency(totalArrears)}</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+              <p className="text-[10px] uppercase font-bold text-slate-400">Total Receivable</p>
+              <p className="text-base font-black text-blue-600 dark:text-blue-400 mt-0.5">{formatCurrency(grandTotalDue)}</p>
+            </div>
+         </div>
+
          <div className="hidden print:block text-center mb-6 border-b-2 border-black pb-4">
               <h1 className="text-2xl font-black text-black mb-1 uppercase tracking-tight">CONTINENTAL HEIGHTS B WING</h1>
-              <h2 className="text-lg font-bold text-black uppercase">DEMAND NOTICE</h2>
-              <p className="text-sm text-black">Billing Month: {formattedMonth}</p>
+              <h2 className="text-lg font-bold text-black uppercase">DEMAND NOTICE & MONTHLY INVOICES</h2>
+              <p className="text-sm text-black">Billing Month: {formattedMonth} (Generated on 1st of Month)</p>
          </div>
 
          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-x-auto print:border-black print:rounded-none">
@@ -676,11 +1047,12 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
             <thead>
               <tr className="bg-slate-900 dark:bg-slate-800 text-white text-[10px] font-black uppercase tracking-widest print:bg-slate-100 print:text-black">
                 <th className="py-3 px-4 w-20 text-left">Flat</th>
-                <th className="py-3 px-4 text-left">Owner</th>
+                <th className="py-3 px-4 text-left">Owner / Resident</th>
+                <th className="py-3 px-4 w-28 text-left">Status</th>
                 <th className="py-3 px-4 w-28 text-right">Arrears</th>
                 <th className="py-3 px-4 w-28 text-right">Current</th>
                 <th className="py-3 px-4 w-32 text-right">Total Due</th>
-                <th className="py-3 px-4 w-12 text-center no-print">Action</th>
+                <th className="py-3 px-4 w-12 text-center no-print">WhatsApp</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-black">
@@ -688,6 +1060,17 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                 <tr key={flat.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
                   <td className="py-3 px-4 font-black text-slate-800 dark:text-white print:text-black">{flat.flatNumber}</td>
                   <td className="py-3 px-4 font-medium text-slate-600 dark:text-slate-300 print:text-black">{flat.ownerName || '-'}</td>
+                  <td className="py-3 px-4">
+                    {flat.isRented ? (
+                      <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
+                        Rented (₹2,800)
+                      </span>
+                    ) : (
+                      <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800/50">
+                        Owner (₹2,500)
+                      </span>
+                    )}
+                  </td>
                   <td className={`py-3 px-4 text-right font-mono font-bold ${flat.previousArrears > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-500'} print:text-black`}>
                     {flat.previousArrears > 0 ? formatCurrency(flat.previousArrears) : '-'}
                   </td>
@@ -704,11 +1087,11 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                   <td className="py-3 px-4 text-center no-print">
                     {flat.mobile && (
                       <a 
-                        href={generateSmartBillLink(flat.mobile, flat.ownerName, flat.flatNumber, formattedMonth, flat.currentMonthDue, flat.previousArrears, flat.totalPayable, flat.breakdown)} 
+                        href={generateSmartBillLink(flat.mobile, flat.ownerName, flat.flatNumber, formattedMonth, flat.currentMonthDue, flat.previousArrears, flat.totalPayable, flat.breakdown, flat.isRented)} 
                         target="_blank" 
                         rel="noreferrer" 
                         className="inline-flex items-center justify-center text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors" 
-                        title="Send Smart Bill via WhatsApp"
+                        title="Send Invoice via WhatsApp"
                       >
                         <MessageCircle size={18} />
                       </a>
@@ -721,18 +1104,8 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
          </div>
          
          {/* PRINT FOOTER */}
-         <div className="hidden print:block mt-20">
-             <div className="flex justify-between px-10">
-                 <div className="text-center">
-                     <div className="w-32 border-t border-black mb-1"></div>
-                     <p className="text-xs font-bold uppercase">Treasurer Signature</p>
-                 </div>
-                 <div className="text-center">
-                     <div className="w-32 border-t border-black mb-1"></div>
-                     <p className="text-xs font-bold uppercase">Chairman Signature</p>
-                 </div>
-             </div>
-             <p className="text-center text-[8px] text-slate-500 mt-10">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
+         <div className="hidden print:block mt-8">
+             <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
          </div>
       </div>
     );
@@ -826,7 +1199,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                     <td className="py-3 px-4 text-center no-print">
                       {item.mobile && (
                         <a 
-                          href={generateWhatsAppLink(item.mobile, item.transaction.receiptNo, item.ownerName, item.flatNumber, item.transaction.amount, formatDate(item.paymentDate))} 
+                          href={generateWhatsAppLink(item.mobile, item.transaction.receiptNo, item.ownerName, item.flatNumber, item.transaction.amount, formatDate(item.paymentDate), item.transaction.remarks)} 
                           target="_blank" 
                           rel="noreferrer" 
                           className="inline-flex items-center justify-center text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors"
@@ -855,18 +1228,8 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
         </div>
 
         {/* PRINT FOOTER */}
-        <div className="hidden print:block mt-20">
-          <div className="flex justify-between px-10">
-            <div className="text-center">
-              <div className="w-32 border-t border-black mb-1"></div>
-              <p className="text-xs font-bold uppercase">Treasurer Signature</p>
-            </div>
-            <div className="text-center">
-              <div className="w-32 border-t border-black mb-1"></div>
-              <p className="text-xs font-bold uppercase">Chairman Signature</p>
-            </div>
-          </div>
-          <p className="text-center text-[8px] text-slate-500 mt-10">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
+        <div className="hidden print:block mt-8">
+          <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
         </div>
       </div>
     );
@@ -967,6 +1330,11 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
             </div>
           </div>
          </div>
+
+         {/* PRINT FOOTER */}
+         <div className="hidden print:block mt-8">
+             <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
+         </div>
       </div>
     );
   };
@@ -974,7 +1342,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
   
   const renderDirectory = (type: 'OWNERS' | 'TENANTS') => {
     const isTenants = type === 'TENANTS';
-    const title = isTenants ? 'Tenant Directory' : 'Owner Directory';
+    const title = isTenants ? 'Rental Directory' : 'Owner Directory';
     const filteredFlats = [...state.flats]
       .filter(f => (isTenants ? f.isRented : !f.isRented))
       .sort((a,b) => a.flatNumber.localeCompare(b.flatNumber));
@@ -1010,8 +1378,11 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
               <div key={flat.id} className="flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2">
                  <div className="w-16 shrink-0 font-black text-slate-800 dark:text-white print:text-black">{flat.flatNumber}</div>
                  <div className="flex-1 px-2 break-words text-slate-600 dark:text-slate-300 print:text-black font-medium">{flat.ownerName || '-'}</div>
-                 <div className="w-32 shrink-0 text-slate-600 dark:text-slate-300 print:text-black font-mono">
-                    {flat.mobile || '-'}
+                 <div className="w-40 sm:w-48 shrink-0 text-slate-600 dark:text-slate-300 print:text-black">
+                    <div className="font-mono">{flat.mobile || '-'}</div>
+                    {flat.email && (
+                      <div className="text-[10px] text-slate-400 dark:text-slate-400 print:text-black break-all mt-0.5">{flat.email}</div>
+                    )}
                  </div>
                  <div className="w-10 shrink-0 flex justify-center no-print">
                      {flat.mobile && (
@@ -1031,6 +1402,11 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                <div className="p-8 text-center text-slate-500 italic">No flats found in this category.</div>
             )}
           </div>
+         </div>
+
+         {/* PRINT FOOTER */}
+         <div className="hidden print:block mt-8">
+             <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
          </div>
       </div>
     );
@@ -1119,18 +1495,8 @@ const renderBankTransferReport = () => {
                )}
           </div>
           
-           <div className="hidden print:block mt-20">
-               <div className="flex justify-between px-10">
-                   <div className="text-center">
-                       <div className="w-32 border-t border-black mb-1"></div>
-                       <p className="text-xs font-bold uppercase">Treasurer Signature</p>
-                   </div>
-                   <div className="text-center">
-                       <div className="w-32 border-t border-black mb-1"></div>
-                       <p className="text-xs font-bold uppercase">Chairman Signature</p>
-                   </div>
-               </div>
-               <p className="text-center text-[8px] text-slate-500 mt-10">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
+           <div className="hidden print:block mt-8">
+               <p className="text-center text-[8px] text-slate-500">Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}</p>
            </div>
       </div>
     );
@@ -1156,7 +1522,7 @@ const renderBankTransferReport = () => {
              </button>
              <button onClick={() => setActiveTab('TENANTS')} className={`flex-1 min-w-[100px] py-2.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center transition-all ${activeTab === 'TENANTS' ? 'bg-white dark:bg-slate-700 text-orange-600 dark:text-orange-400 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
                 <Users size={14} className="mr-2 hidden sm:inline" />
-                Tenants
+                Rental
              </button>
 
 

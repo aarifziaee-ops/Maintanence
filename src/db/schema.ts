@@ -13,6 +13,7 @@ export const flats = pgTable('flats', {
   ownerName: text('owner_name').notNull(),
   status: text('status').notNull(), // PAID or UNPAID
   mobile: text('mobile'),
+  email: text('email'),
   isRented: boolean('is_rented'),
   tenantName: text('tenant_name'),
   tenantMobile: text('tenant_mobile'),
@@ -20,6 +21,7 @@ export const flats = pgTable('flats', {
   vehicle4WCount: integer('vehicle_4w_count'),
   vehicle2WNumbers: text('vehicle_2w_numbers'),
   vehicle4WNumbers: text('vehicle_4w_numbers'),
+  parkingStickerNo: text('parking_sticker_no'),
 });
 
 export const transactions = pgTable('transactions', {

@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, Vendor, FinancialRecord } from '../types';
 import { ArrowLeft, Download, Plus, Minus, FileText, CheckCircle2, Trash2 } from 'lucide-react';
-import { formatCurrency, getTodayDateString, downloadPDF } from '../utils/helpers';
+import { formatCurrency, getTodayDateString } from '../utils/helpers';
+import { exportVectorPDF, formatPdfCurrency, formatPdfShortDate } from '../utils/pdfExport';
 import { addFinancialRecord, deleteFinancialRecord } from '../services/storageService';
 
 interface VendorLedgerProps {
@@ -141,7 +142,51 @@ const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState
           <button onClick={handleExportCSV} className="p-2 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg hover:bg-slate-200 transition-colors" title="Export CSV">
             <FileText size={18} />
           </button>
-          <button onClick={() => downloadPDF('vendor-ledger-print', `${vendor.name}_Ledger.pdf`)} className="p-2 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg hover:bg-blue-200 transition-colors" title="Export PDF">
+          <button
+            onClick={() => {
+              const chronological = [...ledgerEntries].reverse();
+              const closingLabel = `${formatPdfCurrency(Math.abs(summary.closingBalance))}${summary.closingBalance > 0 ? ' Dr' : summary.closingBalance < 0 ? ' Cr' : ''}`;
+              exportVectorPDF({
+                filename: `${vendor.name.replace(/\s+/g, '_')}_Ledger.pdf`,
+                title: `Vendor Ledger - ${vendor.name}`,
+                subtitle: `Category: ${vendor.category}  |  Type: ${vendor.paymentType}`,
+                summary: [
+                  { label: 'Total Billed', value: formatPdfCurrency(summary.totalBilled) },
+                  { label: 'Total Paid', value: formatPdfCurrency(summary.totalPaid) },
+                  { label: 'Outstanding Balance', value: closingLabel },
+                ],
+                sections: [
+                  {
+                    columns: [
+                      { header: 'Date', width: 24 },
+                      { header: 'Description' },
+                      { header: 'Debit (Paid)', width: 30, align: 'right' },
+                      { header: 'Credit (Bill)', width: 30, align: 'right' },
+                      { header: 'Balance', width: 32, align: 'right' },
+                    ],
+                    rows: chronological.map((entry) => [
+                      formatPdfShortDate(entry.date),
+                      entry.description,
+                      entry.debit > 0 ? formatPdfCurrency(entry.debit) : '-',
+                      entry.credit > 0 ? formatPdfCurrency(entry.credit) : '-',
+                      `${formatPdfCurrency(Math.abs(entry.balance))}${entry.balance > 0 ? ' Dr' : entry.balance < 0 ? ' Cr' : ''}`,
+                    ]),
+                    foot: [
+                      [
+                        '',
+                        'TOTALS',
+                        formatPdfCurrency(summary.totalPaid),
+                        formatPdfCurrency(summary.totalBilled),
+                        closingLabel,
+                      ],
+                    ],
+                  },
+                ],
+              });
+            }}
+            className="p-2 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg hover:bg-blue-200 transition-colors"
+            title="Export PDF"
+          >
             <Download size={18} />
           </button>
         </div>

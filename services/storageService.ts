@@ -1,36 +1,114 @@
 import { AppState, FinancialRecord, Vendor, HallBooking, Transaction, PaymentStatus } from '../types';
+import { STORAGE_KEY } from '../constants';
 
 export const loadData = async (): Promise<AppState> => {
   try {
     const res = await fetch('/api/state');
     if (res.ok) {
       const data = await res.json();
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        }
+      } catch (_) {}
       return data as AppState;
     }
-    throw new Error("Failed to load state");
+    throw new Error(`Failed to load state: status ${res.status}`);
   } catch (err) {
-    console.error("Error loading data", err);
+    console.warn("Network error loading state from cloud, falling back to local storage:", err);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const cached = localStorage.getItem(STORAGE_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed && Array.isArray(parsed.flats) && parsed.flats.length > 0) {
+            return parsed as AppState;
+          }
+        }
+      }
+    } catch (_) {}
     throw err;
   }
 };
 
-export const saveData = async (state: AppState) => {
-  try {
-    const url = (typeof window === 'undefined') ? 'http://localhost:3000/api/save' : '/api/save';
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(state)
-    });
-    if (!res.ok) {
-      throw new Error("Failed to save state");
+let saveTimeout: any = null;
+let latestStateToSave: AppState | null = null;
+
+const sendSaveRequest = async (state: AppState, retries = 3): Promise<void> => {
+  const url = (typeof window === 'undefined') ? 'http://localhost:3000/api/save' : '/api/save';
+  
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sync-status', { detail: 'SYNCING' }));
+  }
+
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(state)
+      });
+      if (res.ok) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sync-status', { detail: 'SYNCED' }));
+        }
+        return;
+      }
+      throw new Error(`Save failed with HTTP ${res.status}`);
+    } catch (err) {
+      if (attempt < retries) {
+        await new Promise(resolve => setTimeout(resolve, attempt * 500));
+      } else {
+        console.warn("Error saving data after retries:", err);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sync-status', { detail: 'ERROR' }));
+        }
+      }
     }
-  } catch (err) {
-    console.error("Error saving data", err);
   }
 };
+
+export const saveData = async (state: AppState): Promise<void> => {
+  // Always update local cache synchronously so user changes are never lost
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch (_) {}
+
+  latestStateToSave = state;
+
+  return new Promise((resolve) => {
+    if (saveTimeout) {
+      clearTimeout(saveTimeout);
+    }
+
+    saveTimeout = setTimeout(async () => {
+      const stateToCommit = latestStateToSave;
+      if (!stateToCommit) {
+        resolve();
+        return;
+      }
+      try {
+        await sendSaveRequest(stateToCommit);
+      } catch (err) {
+        console.warn("Save exception:", err);
+      } finally {
+        resolve();
+      }
+    }, 150);
+  });
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    if (latestStateToSave) {
+      saveData(latestStateToSave);
+    }
+  });
+}
 
 export const syncFromCloud = async (): Promise<AppState | null> => {
   return await loadData();
@@ -263,29 +341,56 @@ export const updateFlatsFromCSV = async (state: AppState, csv: string) => {
   const updatedFlats = [...state.flats];
   let updatedCount = 0;
 
+  const headerLine = (lines[0] || '').trim().toLowerCase();
+  const isFlatNumberFormat = headerLine.startsWith('flat');
+
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
-    const values = line.split(',');
-    
-    // id,flatNumber,ownerName,mobile,isRented,status,tenantName,tenantMobile,vehicle2W,vehicle4W
-    const [id, flatNumber, ownerName, mobile, isRentedStr, statusStr, tenantName, tenantMobile, vehicle2W, vehicle4W] = values;
+    const values = line.split(',').map(v => v.trim());
 
-    const index = updatedFlats.findIndex(f => f.id === id);
-    if (index !== -1) {
-      updatedFlats[index] = {
-        ...updatedFlats[index],
-        flatNumber: flatNumber || updatedFlats[index].flatNumber,
-        ownerName: ownerName || updatedFlats[index].ownerName,
-        mobile: mobile || updatedFlats[index].mobile,
-        isRented: isRentedStr === 'TRUE',
-        status: (statusStr as PaymentStatus) || updatedFlats[index].status,
-        tenantName: tenantName || updatedFlats[index].tenantName,
-        tenantMobile: tenantMobile || updatedFlats[index].tenantMobile,
-        vehicle2WCount: parseInt(vehicle2W) || 0,
-        vehicle4WCount: parseInt(vehicle4W) || 0
-      };
-      updatedCount++;
+    if (isFlatNumberFormat) {
+      const [flatNumber, ownerName, mobile, email] = values;
+      if (!flatNumber) continue;
+      const index = updatedFlats.findIndex(f => f.flatNumber.trim().toLowerCase() === flatNumber.toLowerCase());
+      if (index !== -1) {
+        updatedFlats[index] = {
+          ...updatedFlats[index],
+          ownerName: ownerName || updatedFlats[index].ownerName,
+          mobile: mobile !== undefined && mobile !== '' ? mobile : updatedFlats[index].mobile,
+          email: email !== undefined && email !== '' ? email : updatedFlats[index].email,
+        };
+        updatedCount++;
+      }
+    } else {
+      // id,flatNumber,ownerName,mobile,email,isRented,status,tenantName,tenantMobile,vehicle2W,vehicle4W
+      const [id, flatNumber, ownerName, mobile, emailOrRented, ...rest] = values;
+      const index = updatedFlats.findIndex(f => f.id === id);
+      if (index !== -1) {
+        const hasEmailCol = rest.length >= 6;
+        const email = hasEmailCol ? emailOrRented : undefined;
+        const isRentedStr = hasEmailCol ? rest[0] : emailOrRented;
+        const statusStr = hasEmailCol ? rest[1] : rest[0];
+        const tenantName = hasEmailCol ? rest[2] : rest[1];
+        const tenantMobile = hasEmailCol ? rest[3] : rest[2];
+        const vehicle2W = hasEmailCol ? rest[4] : rest[3];
+        const vehicle4W = hasEmailCol ? rest[5] : rest[4];
+
+        updatedFlats[index] = {
+          ...updatedFlats[index],
+          flatNumber: flatNumber || updatedFlats[index].flatNumber,
+          ownerName: ownerName || updatedFlats[index].ownerName,
+          mobile: mobile || updatedFlats[index].mobile,
+          email: email !== undefined ? email : updatedFlats[index].email,
+          isRented: isRentedStr === 'TRUE',
+          status: (statusStr as PaymentStatus) || updatedFlats[index].status,
+          tenantName: tenantName || updatedFlats[index].tenantName,
+          tenantMobile: tenantMobile || updatedFlats[index].tenantMobile,
+          vehicle2WCount: parseInt(vehicle2W) || 0,
+          vehicle4WCount: parseInt(vehicle4W) || 0
+        };
+        updatedCount++;
+      }
     }
   }
   

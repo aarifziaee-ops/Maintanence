@@ -120,7 +120,10 @@ export const parseMonthsFromRemarks = (remarks: string | undefined, dateStr: str
     const monthKey = match[1].toLowerCase();
     const monthNum = MONTH_NAME_TO_INDEX[monthKey];
     if (monthNum) {
-      foundMonths.push(`${defaultYear}-${monthNum}`);
+      const afterMatch = rm.slice(match.index + match[0].length);
+      const explicitYearMatch = afterMatch.match(/^\s*,?\s*(20\d\d)\b/);
+      const yr = explicitYearMatch ? explicitYearMatch[1] : defaultYear;
+      foundMonths.push(`${yr}-${monthNum}`);
     }
   }
 
@@ -180,17 +183,58 @@ const getCleanLocalMobile = (mobile: string): string => {
   return clean;
 };
 
+export const getPaymentPeriodFromRemarksOrDate = (remarks?: string, dateStr?: string): string => {
+  if (remarks && remarks.trim()) {
+    return remarks.trim();
+  }
+  if (dateStr) {
+    const MONTHS = [
+      "January", "February", "March", "April", "May", "June", 
+      "July", "August", "September", "October", "November", "December"
+    ];
+    let mIdx = -1;
+    let year = '';
+    const parts = dateStr.split(/[-/ ]/);
+    if (parts.length >= 3) {
+      if (parts[0].length === 4) {
+        year = parts[0];
+        mIdx = parseInt(parts[1], 10) - 1;
+      } else if (parts[2].length === 4) {
+        year = parts[2];
+        if (isNaN(Number(parts[1]))) {
+          const monthMap: Record<string, number> = {
+            jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+            jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+            january: 0, february: 1, march: 2, april: 3, june: 5,
+            july: 6, august: 7, september: 8, october: 9, november: 10, december: 11
+          };
+          mIdx = monthMap[parts[1].toLowerCase()] ?? -1;
+        } else {
+          mIdx = parseInt(parts[1], 10) - 1;
+        }
+      }
+    }
+    if (mIdx >= 0 && mIdx < 12) {
+      return `Payment for ${MONTHS[mIdx]} ${year}`;
+    }
+  }
+  return '';
+};
+
 export const generateWhatsAppLink = (
   mobile: string, 
   receiptNo: number, 
   name: string, 
   flat: string, 
   amount: number, 
-  date: string
+  date: string,
+  remarks?: string
 ): string => {
   const cleanMobile = getCleanLocalMobile(mobile);
   if (!cleanMobile) return '#';
-  const message = `*PAYMENT RECEIPT*\n${BUILDING_NAME}\n\nReceipt No: ${receiptNo}\nDate: ${date}\n\nReceived with thanks from:\nName: *${name}*\nFlat No: *${flat}*\n\nAmount: *Rs. ${amount}*\n(${amountToWords(amount)})\n\nStatus: *PAID*\n\nThank you for your timely payment.`;
+  const period = getPaymentPeriodFromRemarksOrDate(remarks, date);
+  const periodLine = period ? `\nFor Month / Period: *${period}*` : '';
+  const message = `*PAYMENT RECEIPT*\n${BUILDING_NAME}\n\nReceipt No: ${receiptNo}\nDate: ${date}\n\nReceived with thanks from:\nName: *${name}*\nFlat No: *${flat}*${periodLine}\n\nAmount: *Rs. ${amount}*\n(${amountToWords(amount)})\n\nStatus: *PAID*\n\nThank you for your timely payment.`;
   return `https://wa.me/${cleanMobile}?text=${encodeURIComponent(message)}`;
 };
 
@@ -274,7 +318,8 @@ export const generateSmartBillLink = (
   current: number, 
   arrears: number, 
   total: number,
-  breakdown: { monthName: string, amount: number, year: number }[] = []
+  breakdown: { monthName: string, amount: number, year: number }[] = [],
+  isRented?: boolean
 ): string => {
   const cleanMobile = getCleanLocalMobile(mobile);
   if (!cleanMobile) return '#';
@@ -290,30 +335,205 @@ export const generateSmartBillLink = (
   }
     
   const currentText = current > 0 ? `Rs. ${current}` : 'Rs. 0 (Already Paid)';
-  const message = `*MAINTENANCE BILL*\n${BUILDING_NAME}\n\nDear ${name || 'Member'},\n\nYour maintenance bill for *${monthStr}* has been generated for Flat *${flat}*.\n\nCurrent Month: *${currentText}*${arrearsText}\n*Total Payable: Rs. ${total}*\n\nPlease pay by the 10th of every month so that we can run the services of the building.\n\nSociety office timing is from 8:00 PM to 10:00 PM.\n\nThank you.`;
+  const rateStatus = isRented ? 'Rented (Rs. 2,800/mo)' : 'Owner Staying (Rs. 2,500/mo)';
+  const message = `*MAINTENANCE INVOICE / BILL*\n${BUILDING_NAME}\n\nDear ${name || 'Member'},\n\nYour maintenance invoice for *${monthStr}* (1st of month) has been generated for Flat *${flat}*.\n\nStatus / Rate: *${rateStatus}*\nCurrent Month: *${currentText}*${arrearsText}\n*Total Payable: Rs. ${total}*\n\nPlease pay by the 10th of every month so that we can run the services of the building.\n\nSociety office timing is from 8:00 PM to 10:00 PM.\n\nThank you.\nContinental Heights Managing Committee`;
   
   return `https://wa.me/${cleanMobile}?text=${encodeURIComponent(message)}`;
+};
+
+export const sanitizeOklchColors = (cssText: string, targetDoc: Document = document): string => {
+  if (!cssText) return cssText;
+  
+  if (!/(?:oklch|oklab|lab|lch|color-mix|light-dark)/i.test(cssText)) {
+    return cssText;
+  }
+
+  const dummy = targetDoc.createElement('div');
+  dummy.style.display = 'none';
+  (targetDoc.body || targetDoc.documentElement || document.body).appendChild(dummy);
+
+  const colorFuncRegex = /(?:oklch|oklab|lab|lch|color-mix|light-dark)\([^;{}()]*(?:\([^;{}()]*\)[^;{}()]*)*\)/gi;
+
+  let currentText = cssText;
+  for (let pass = 0; pass < 3; pass++) {
+    if (!/(?:oklch|oklab|lab|lch|color-mix|light-dark)/i.test(currentText)) {
+      break;
+    }
+    currentText = currentText.replace(colorFuncRegex, (match) => {
+      try {
+        dummy.style.color = '';
+        dummy.style.color = match;
+        const computed = window.getComputedStyle(dummy).color;
+        if (computed && (computed.startsWith('rgb') || computed.startsWith('#'))) {
+          return computed;
+        }
+      } catch (e) {}
+      return 'rgb(0, 0, 0)';
+    });
+  }
+
+  if (dummy.parentNode) {
+    dummy.parentNode.removeChild(dummy);
+  }
+
+  return currentText;
+};
+
+export const sanitizeDocumentStyles = (targetDoc: Document = document) => {
+  try {
+    targetDoc.querySelectorAll('style').forEach(styleEl => {
+      if (styleEl.textContent && /(?:oklch|oklab|lab|lch|color-mix|light-dark)/i.test(styleEl.textContent)) {
+        styleEl.textContent = sanitizeOklchColors(styleEl.textContent, targetDoc);
+      }
+    });
+
+    targetDoc.querySelectorAll('[style]').forEach(el => {
+      const styleAttr = el.getAttribute('style');
+      if (styleAttr && /(?:oklch|oklab|lab|lch|color-mix|light-dark)/i.test(styleAttr)) {
+        el.setAttribute('style', sanitizeOklchColors(styleAttr, targetDoc));
+      }
+    });
+  } catch (err) {
+    console.warn('Error sanitizing document styles for PDF/Canvas export:', err);
+  }
 };
 
 export const downloadPDF = (elementId: string, filename: string) => {
   const element = document.getElementById(elementId);
   if (!element) return;
   
-  // Use html2pdf library if available (it is linked in index.html)
   if (typeof (window as any).html2pdf !== 'undefined') {
+    // Sanitize document styles before html2canvas parses CSS rules
+    sanitizeDocumentStyles(document);
+
+    // Deep clone element to avoid mutating live screen UI
+    const clone = element.cloneNode(true) as HTMLElement;
+
+    // Remove dark mode class from clone to ensure light mode rendering
+    clone.classList.remove('dark');
+
+    // 1. Remove all screen-only UI controls (buttons, inputs, no-print elements)
+    clone.querySelectorAll('.no-print, [class*="no-print"], button:not(.print-include)').forEach(el => el.remove());
+
+    // 2. Unhide print-only sections (headers, signature footers)
+    clone.querySelectorAll('*').forEach(el => {
+      const htmlEl = el as HTMLElement;
+      if (!htmlEl.classList) return;
+      
+      htmlEl.classList.remove('dark');
+
+      if (htmlEl.classList.contains('hidden')) {
+        const classArray = Array.from(htmlEl.classList);
+        if (classArray.some(c => c.startsWith('print:'))) {
+          htmlEl.classList.remove('hidden');
+          if (classArray.some(c => c.includes('print:flex'))) {
+            htmlEl.style.display = 'flex';
+          } else if (classArray.some(c => c.includes('print:grid'))) {
+            htmlEl.style.display = 'grid';
+          } else {
+            htmlEl.style.display = 'block';
+          }
+        }
+      }
+    });
+
+    // 3. Set root clone document styling for clean PDF export
+    clone.style.backgroundColor = '#ffffff';
+    clone.style.color = '#000000';
+    clone.style.padding = '24px 32px';
+    clone.style.width = '800px';
+    clone.style.maxWidth = '800px';
+    clone.style.boxSizing = 'border-box';
+    clone.style.fontFamily = 'Arial, Helvetica, sans-serif';
+    clone.style.borderRadius = '0px';
+    clone.style.boxShadow = 'none';
+
+    // 4. Adjust styling on descendants for clean high-contrast printing
+    const allDescendants = clone.querySelectorAll('*');
+    allDescendants.forEach(el => {
+      const htmlEl = el as HTMLElement;
+      if (!htmlEl.style) return;
+
+      htmlEl.style.boxShadow = 'none';
+      htmlEl.style.textShadow = 'none';
+
+      const className = typeof htmlEl.className === 'string' ? htmlEl.className : '';
+
+      // Force dark banner/headers into light contrast headers
+      if (className.includes('bg-slate-900') || className.includes('bg-slate-800') || className.includes('bg-black') || className.includes('dark:bg-slate-900')) {
+        htmlEl.style.backgroundColor = '#f1f5f9';
+        htmlEl.style.color = '#000000';
+        htmlEl.style.borderBottom = '2px solid #000000';
+      } else if (className.includes('bg-slate-50') || className.includes('bg-slate-100') || className.includes('dark:bg-slate-800')) {
+        htmlEl.style.backgroundColor = '#f8fafc';
+        htmlEl.style.color = '#000000';
+      }
+
+      // Ensure legible text colors
+      if (className.includes('text-white') || className.includes('dark:text-white') || className.includes('text-slate-300') || className.includes('text-slate-400')) {
+        htmlEl.style.color = '#111827';
+      }
+
+      // Border adjustments for tables
+      if (htmlEl.tagName === 'TD' || htmlEl.tagName === 'TH') {
+        htmlEl.style.borderColor = '#e2e8f0';
+      }
+    });
+
+    // 5. Mount in hidden background container at (0, 0) so html2canvas calculates correct coordinates
+    const tempContainer = document.createElement('div');
+    tempContainer.classList.remove('dark');
+    tempContainer.style.position = 'fixed';
+    tempContainer.style.top = '0';
+    tempContainer.style.left = '0';
+    tempContainer.style.width = '800px';
+    tempContainer.style.zIndex = '-9999';
+    tempContainer.style.backgroundColor = '#ffffff';
+    tempContainer.appendChild(clone);
+    document.body.appendChild(tempContainer);
+
     const opt = {
-      margin: [0.5, 0.5],
+      margin: [0.3, 0.3, 0.4, 0.3],
       filename: filename,
       image: { type: 'jpeg', quality: 0.98 },
       html2canvas: { 
         scale: 2, 
         useCORS: true, 
         letterRendering: true,
-        logging: false 
+        backgroundColor: '#ffffff',
+        logging: false,
+        scrollX: 0,
+        scrollY: 0,
+        windowWidth: 800,
+        onclone: (clonedDoc: Document) => {
+          sanitizeDocumentStyles(clonedDoc);
+        }
       },
       jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' }
     };
-    (window as any).html2pdf().from(element).set(opt).save();
+
+    const cleanup = () => {
+      if (document.body.contains(tempContainer)) {
+        document.body.removeChild(tempContainer);
+      }
+    };
+
+    try {
+      const pdfWorker = (window as any).html2pdf().from(clone).set(opt);
+      const savePromise = pdfWorker.save();
+      if (savePromise && typeof savePromise.then === 'function') {
+        savePromise.then(cleanup).catch((err: any) => {
+          console.error('PDF save error:', err);
+          cleanup();
+        });
+      } else {
+        setTimeout(cleanup, 3000);
+      }
+    } catch (e) {
+      console.error('PDF export failed, using print fallback:', e);
+      cleanup();
+      window.print();
+    }
   } else {
     // Fallback to print if library is not ready
     const originalTitle = document.title;
@@ -327,7 +547,7 @@ export const downloadPDF = (elementId: string, filename: string) => {
  * Downloads a sample CSV for bulk updating flat owner details.
  */
 export const downloadSampleCsv = () => {
-  const csvContent = "Flat Number,Owner Name,Mobile\nB-0801,Mangesh Chindarkar,9769915542\nB-0802,Dattaram Babu Birambole,8102520482";
+  const csvContent = "Flat Number,Owner Name,Mobile,Email\nB-0801,Mangesh Chindarkar,9769915542,mangesh@example.com\nB-0802,Dattaram Babu Birambole,8102520482,dattaram@example.com";
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const link = document.createElement("a");
   const url = URL.createObjectURL(blob);

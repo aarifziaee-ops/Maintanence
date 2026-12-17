@@ -10,6 +10,7 @@ export interface Flat {
   ownerName: string; 
   status: PaymentStatus;
   mobile?: string;
+  email?: string;
   
   // Extended Master Fields
   isRented?: boolean;
@@ -20,6 +21,7 @@ export interface Flat {
   vehicle4WCount?: number;
   vehicle2WNumbers?: string; // Comma separated
   vehicle4WNumbers?: string; // Comma separated
+  parkingStickerNo?: string;
 }
 
 export interface Transaction {

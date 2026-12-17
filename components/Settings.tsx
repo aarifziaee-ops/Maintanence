@@ -714,7 +714,7 @@ const Settings: React.FC<SettingsProps> = ({ state, refreshState }) => {
         
         <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm mb-6">
           <p className="text-sm text-slate-500 mb-4 leading-relaxed">
-            Update owner names and mobile numbers only. Does not affect payment status.
+            Update owner names, mobile numbers, and email IDs only. Does not affect payment status.
           </p>
           
           <div className="space-y-3">

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { AppState, FinancialRecord } from '../types';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import { formatCurrency, formatDate, getTodayDateString, calculateExpectedTotalBefore } from '../utils/helpers';
+import { exportVectorPDF, formatPdfCurrency, formatPdfShortDate } from '../utils/pdfExport';
 import { Wallet, Plus, Trash2, Edit2, ChevronLeft, ChevronRight, IndianRupee, ArrowUpRight, ArrowDownRight, Download, Search, BookOpen, Tags, ChevronRight as ChevronRightIcon, ArrowLeft, Layers } from 'lucide-react';
 import { deleteFinancialRecord } from '../services/storageService';
 import ConfirmModal from './ConfirmModal';
@@ -22,7 +23,6 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
   const [recordToDelete, setRecordToDelete] = useState<FinancialRecord | null>(null);
 
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
-  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
@@ -196,13 +196,69 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
   }, [state.financialRecords, state.transactions, state.hallBookings, selectedCategory]);
 
   const generatePDF = () => {
-    setIsGeneratingPdf(true);
-    setTimeout(() => {
-      const element = document.getElementById('financial-report-template');
-      if (!element) return;
-      const opt = { margin: 0.5, filename: `Financial_Report_${selectedMonth}.pdf`, image: { type: 'jpeg', quality: 0.98 }, html2canvas: { scale: 2 }, jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' } };
-      (window as any).html2pdf().from(element).set(opt).save().then(() => setIsGeneratingPdf(false));
-    }, 100);
+    const monthLabel = new Date(selectedMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    const monthRecords = state.financialRecords
+      .filter(r => r.date.startsWith(selectedMonth) && r.type !== 'VENDOR_BILL')
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const totalLedgerIncome = categorizedLedger.reduce((s, c) => s + c.totalIncome, 0);
+    const totalLedgerExpense = categorizedLedger.reduce((s, c) => s + c.totalExpense, 0);
+    const totalLedgerCount = categorizedLedger.reduce((s, c) => s + c.count, 0);
+
+    exportVectorPDF({
+      filename: `Financial_Report_${selectedMonth}.pdf`,
+      title: 'Monthly Financial Report',
+      subtitle: `Period: ${monthLabel}`,
+      summary: [
+        { label: 'Opening Balance', value: formatPdfCurrency(reportData.openingBalance) },
+        { label: 'Month Income', value: formatPdfCurrency(reportData.totalIncome) },
+        { label: 'Month Expenses', value: formatPdfCurrency(reportData.totalExpenses) },
+        { label: 'Closing Balance', value: formatPdfCurrency(reportData.closingBalance) },
+      ],
+      sections: [
+        {
+          sectionTitle: 'Consolidated Category Ledger (All Time)',
+          columns: [
+            { header: 'Category' },
+            { header: 'Total Income', width: 34, align: 'right' },
+            { header: 'Total Expense', width: 34, align: 'right' },
+            { header: 'Entries', width: 22, align: 'right' },
+          ],
+          rows: categorizedLedger.map(c => [
+            c.name.toUpperCase(),
+            formatPdfCurrency(c.totalIncome),
+            formatPdfCurrency(c.totalExpense),
+            c.count,
+          ]),
+          foot: categorizedLedger.length > 0
+            ? [['TOTAL', formatPdfCurrency(totalLedgerIncome), formatPdfCurrency(totalLedgerExpense), totalLedgerCount]]
+            : undefined,
+        },
+        {
+          sectionTitle: `Other Financial Records (${monthLabel})`,
+          columns: [
+            { header: 'Date', width: 22 },
+            { header: 'Type', width: 22 },
+            { header: 'Category', width: 36 },
+            { header: 'Description' },
+            { header: 'Mode', width: 18, align: 'center' },
+            { header: 'Amount', width: 28, align: 'right' },
+          ],
+          rows: monthRecords.map(r => [
+            formatPdfShortDate(r.date),
+            r.type,
+            r.category || '-',
+            r.description || '-',
+            r.paymentMode || 'CASH',
+            formatPdfCurrency(r.amount),
+          ]),
+        },
+      ],
+      callout: {
+        label: `Cash in Hand: ${formatPdfCurrency(balanceData.cashInHand)}   |   Bank Balance: ${formatPdfCurrency(balanceData.cashAtBank)}`,
+        value: `Net Balance: ${formatPdfCurrency(balanceData.cashInHand + balanceData.cashAtBank)}`,
+      },
+    });
   };
 
   const handleDelete = (record: FinancialRecord) => {
@@ -456,35 +512,6 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
       </div>
 
       <button onClick={onAddTransaction} className="fixed bottom-24 right-4 bg-slate-900 dark:bg-white text-white dark:text-black p-4 rounded-full shadow-xl z-20 active:scale-90 transition-transform"><Plus size={24} /></button>
-
-      {/* PDF TEMPLATE */}
-      <div id="financial-report-template" className={`${isGeneratingPdf ? 'block' : 'hidden'} bg-white p-8 text-black text-xs leading-relaxed`}>
-          <div className="text-center mb-6">
-              <h1 className="text-xl font-black uppercase">CONTINENTAL HEIGHTS B WING</h1>
-              <h2 className="text-sm font-bold uppercase mt-1">Financial Report: {new Date(selectedMonth + '-01').toLocaleDateString('en-IN', {month: 'long', year: 'numeric'})}</h2>
-          </div>
-          <p className="font-black text-[10px] uppercase mb-2 border-b">Consolidated Ledger</p>
-          <table className="w-full border-collapse">
-              <thead>
-                  <tr className="bg-slate-100">
-                    <th className="p-1 border text-left">Category</th>
-                    <th className="p-1 border text-right">Income</th>
-                    <th className="p-1 border text-right">Expense</th>
-                    <th className="p-1 border text-right">Count</th>
-                  </tr>
-              </thead>
-              <tbody>
-                  {categorizedLedger.map(c => (
-                      <tr key={c.name}>
-                        <td className="p-1 border font-bold uppercase">{c.name}</td>
-                        <td className="p-1 border text-right text-green-600">{formatCurrency(c.totalIncome)}</td>
-                        <td className="p-1 border text-right text-red-600">{formatCurrency(c.totalExpense)}</td>
-                        <td className="p-1 border text-right">{c.count}</td>
-                      </tr>
-                  ))}
-              </tbody>
-          </table>
-      </div>
     </div>
   );
 };

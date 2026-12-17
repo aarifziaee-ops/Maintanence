@@ -2,13 +2,41 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, Flat } from '../types';
 import { updateFlatDetails } from '../services/storageService';
-import { Search, Building, User, Phone, Save, ArrowLeft, Bike, Car, Home, LayoutDashboard, List, PieChart as PieIcon, Edit2 } from 'lucide-react';
+import { Search, Building, User, Phone, Mail, Save, ArrowLeft, Bike, Car, Home, LayoutDashboard, List, PieChart as PieIcon, Edit2, Tag } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Legend } from 'recharts';
 
 interface FlatMasterProps {
   state: AppState;
   refreshState: (newState: AppState) => void;
 }
+
+const formatSingleVehicleNo = (raw: string): string => {
+  const clean = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (!clean) return '';
+  if (clean.length <= 4) return clean;
+  if (clean.length <= 6) return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+  return `${clean.slice(0, 4)}-${clean.slice(4, 6)}-${clean.slice(6, 10)}${clean.length > 10 ? clean.slice(10) : ''}`;
+};
+
+const formatVehicleNumbers = (val: string): string => {
+  if (!val) return '';
+  return val
+    .split(',')
+    .map(part => formatSingleVehicleNo(part))
+    .filter(Boolean)
+    .join(', ');
+};
+
+const formatVehicleInputLive = (val: string): string => {
+  const parts = val.split(',');
+  return parts
+    .map((part, idx) => {
+      const trimmedLeft = part.replace(/^\s+/, '');
+      const formatted = formatSingleVehicleNo(trimmedLeft);
+      return idx > 0 ? ` ${formatted}` : formatted;
+    })
+    .join(',');
+};
 
 const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
   const [viewMode, setViewMode] = useState<'DASHBOARD' | 'LIST'>('LIST');
@@ -18,6 +46,7 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
   // --- Edit Mode State ---
   const [ownerName, setOwnerName] = useState('');
   const [mobile, setMobile] = useState('');
+  const [email, setEmail] = useState('');
   
   // Occupancy
   const [isRented, setIsRented] = useState(false);
@@ -29,6 +58,7 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
   const [vehicle4WCount, setVehicle4WCount] = useState(0);
   const [vehicle2WNumbers, setVehicle2WNumbers] = useState('');
   const [vehicle4WNumbers, setVehicle4WNumbers] = useState('');
+  const [parkingStickerNo, setParkingStickerNo] = useState('');
 
   // --- Statistics Calculation ---
   const stats = useMemo(() => {
@@ -74,8 +104,12 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
         flat.flatNumber.toLowerCase().includes(search) || 
         flat.ownerName?.toLowerCase().includes(search) ||
         flat.mobile?.toLowerCase().includes(search) ||
+        flat.email?.toLowerCase().includes(search) ||
         flat.tenantName?.toLowerCase().includes(search) ||
-        flat.tenantMobile?.toLowerCase().includes(search)
+        flat.tenantMobile?.toLowerCase().includes(search) ||
+        flat.parkingStickerNo?.toLowerCase().includes(search) ||
+        flat.vehicle2WNumbers?.toLowerCase().includes(search) ||
+        flat.vehicle4WNumbers?.toLowerCase().includes(search)
       );
     });
   }, [state.flats, searchTerm]);
@@ -85,28 +119,37 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
     // Initialize form state
     setOwnerName(flat.ownerName || '');
     setMobile(flat.mobile || '');
+    setEmail(flat.email || '');
     setIsRented(!!flat.isRented);
     setTenantName(flat.tenantName || '');
     setTenantMobile(flat.tenantMobile || '');
     setVehicle2WCount(flat.vehicle2WCount || 0);
     setVehicle4WCount(flat.vehicle4WCount || 0);
-    setVehicle2WNumbers(flat.vehicle2WNumbers || '');
-    setVehicle4WNumbers(flat.vehicle4WNumbers || '');
+    setVehicle2WNumbers(formatVehicleNumbers(flat.vehicle2WNumbers || ''));
+    setVehicle4WNumbers(formatVehicleNumbers(flat.vehicle4WNumbers || ''));
+    setParkingStickerNo(flat.parkingStickerNo || '');
   };
 
   const handleSave = () => {
     if (!selectedFlatId) return;
+    const formatted2W = formatVehicleNumbers(vehicle2WNumbers);
+    const formatted4W = formatVehicleNumbers(vehicle4WNumbers);
+    const final2WCount = formatted2W && vehicle2WCount === 0 ? formatted2W.split(',').length : vehicle2WCount;
+    const final4WCount = formatted4W && vehicle4WCount === 0 ? formatted4W.split(',').length : vehicle4WCount;
+
     try {
       const newState = updateFlatDetails(state, selectedFlatId, {
         ownerName,
         mobile,
+        email: email.trim(),
         isRented,
         tenantName: isRented ? tenantName : '',
         tenantMobile: isRented ? tenantMobile : '',
-        vehicle2WCount,
-        vehicle4WCount,
-        vehicle2WNumbers,
-        vehicle4WNumbers
+        vehicle2WCount: final2WCount,
+        vehicle4WCount: final4WCount,
+        vehicle2WNumbers: formatted2W,
+        vehicle4WNumbers: formatted4W,
+        parkingStickerNo: parkingStickerNo.trim()
       });
       refreshState(newState);
       setSelectedFlatId(null);
@@ -229,7 +272,7 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
             <Search className="absolute left-3 top-3 text-slate-400" size={20} />
             <input
               type="text"
-              placeholder="Search by flat, name, or phone..."
+              placeholder="Search by flat, sticker, vehicle no, name, phone, or email..."
               className="w-full pl-12 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -254,10 +297,10 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                    className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col group cursor-pointer"
                    onClick={() => handleSelectFlat(flat)}
                  >
-                    {/* Card Header (Flat & Status) */}
-                    <div className="bg-slate-50 dark:bg-slate-800/50 p-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center">
+                    {/* Card Header (Flat & Status + 2W Sticker) */}
+                    <div className="bg-slate-50 dark:bg-slate-800/50 p-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center gap-2">
                        <div className="flex items-center space-x-3">
-                          <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-400 rounded-xl flex items-center justify-center font-black shadow-sm">
+                          <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-400 rounded-xl flex items-center justify-center font-black shadow-sm shrink-0">
                              {flat.flatNumber.split('-')[1] || flat.flatNumber}
                           </div>
                           <div>
@@ -265,16 +308,22 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider hidden sm:block">Continental Heights</p>
                           </div>
                        </div>
-                       <div>
+                       <div className="flex items-center space-x-2 shrink-0">
                           {flat.isRented ? (
-                             <span className="bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-400 text-xs font-black px-3 py-1.5 rounded-full border border-orange-200 dark:border-orange-800/50 shadow-sm flex items-center">
-                               <Home size={12} className="mr-1.5" /> Rented
+                             <span className="bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-400 text-xs font-black px-2.5 py-1 rounded-full border border-orange-200 dark:border-orange-800/50 shadow-sm flex items-center">
+                               <Home size={11} className="mr-1" /> Rented
                              </span>
                           ) : (
-                             <span className="bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 text-xs font-black px-3 py-1.5 rounded-full border border-emerald-200 dark:border-emerald-800/50 shadow-sm flex items-center">
-                               <User size={12} className="mr-1.5" /> Owner
+                             <span className="bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 text-xs font-black px-2.5 py-1 rounded-full border border-emerald-200 dark:border-emerald-800/50 shadow-sm flex items-center">
+                               <User size={11} className="mr-1" /> Owner
                              </span>
                           )}
+                          <span
+                            title={`2-Wheeler Sticker #${flat.parkingStickerNo || '-'}`}
+                            className="w-7 h-7 rounded-full bg-yellow-400 text-black font-black text-[10px] flex items-center justify-center shadow-sm border border-yellow-500 shrink-0"
+                          >
+                            {flat.parkingStickerNo || '-'}
+                          </span>
                        </div>
                     </div>
 
@@ -294,6 +343,21 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                                 </div>
                              ) : (
                                 <div className="flex items-center text-xs font-medium text-slate-400 mt-1 italic">No Number</div>
+                             )}
+                             {flat.email ? (
+                                <a
+                                   href={`mailto:${flat.email}`}
+                                   onClick={(e) => e.stopPropagation()}
+                                   className="flex items-center text-xs font-medium text-slate-500 dark:text-slate-400 mt-1 hover:text-blue-600 transition-colors break-all"
+                                >
+                                   <Mail size={12} className="mr-1.5 shrink-0" />
+                                   {flat.email}
+                                </a>
+                             ) : (
+                                <div className="flex items-center text-xs font-medium text-slate-400 mt-1 italic">
+                                   <Mail size={12} className="mr-1.5 shrink-0 opacity-60" />
+                                   No Email
+                                </div>
                              )}
                           </div>
                        </div>
@@ -317,6 +381,30 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                                       <div className="flex items-center text-xs font-medium text-slate-400 mt-1 italic">No Number</div>
                                    )}
                                 </div>
+                             </div>
+                          </>
+                       )}
+
+                       {(flat.vehicle2WNumbers || flat.vehicle4WNumbers || (flat.vehicle2WCount || 0) > 0 || (flat.vehicle4WCount || 0) > 0) && (
+                          <>
+                             <div className="h-px bg-slate-100 dark:bg-slate-800 w-full" />
+                             <div className="space-y-1.5">
+                                {(flat.vehicle2WNumbers || (flat.vehicle2WCount || 0) > 0) && (
+                                   <div className="flex items-center space-x-2 text-[11px] text-slate-600 dark:text-slate-300">
+                                      <Bike size={13} className="text-violet-500 shrink-0" />
+                                      <span className="font-mono font-bold tracking-wide">
+                                         {flat.vehicle2WNumbers ? formatVehicleNumbers(flat.vehicle2WNumbers) : `${flat.vehicle2WCount} Wheeler(s)`}
+                                      </span>
+                                   </div>
+                                )}
+                                {(flat.vehicle4WNumbers || (flat.vehicle4WCount || 0) > 0) && (
+                                   <div className="flex items-center space-x-2 text-[11px] text-slate-600 dark:text-slate-300">
+                                      <Car size={13} className="text-emerald-500 shrink-0" />
+                                      <span className="font-mono font-bold tracking-wide">
+                                         {flat.vehicle4WNumbers ? formatVehicleNumbers(flat.vehicle4WNumbers) : `${flat.vehicle4WCount} Wheeler(s)`}
+                                      </span>
+                                   </div>
+                                )}
                              </div>
                           </>
                        )}
@@ -393,6 +481,19 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                       />
                    </div>
                 </div>
+                <div>
+                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">Owner Email ID</label>
+                   <div className="relative">
+                      <Mail size={18} className="absolute left-3 top-3.5 text-slate-400" />
+                      <input 
+                        type="email" 
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="e.g. owner@example.com"
+                        className="w-full pl-10 pr-4 py-3 border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-slate-800 dark:text-white bg-white dark:bg-slate-800"
+                      />
+                   </div>
+                </div>
              </div>
           </section>
 
@@ -449,8 +550,8 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
              <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-3">Parking & Vehicles</h3>
              
              {/* 2 Wheelers */}
-             <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 mb-4">
-                <div className="flex items-center justify-between mb-3">
+             <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 mb-4 space-y-3">
+                <div className="flex items-center justify-between">
                    <div className="flex items-center text-slate-700 dark:text-slate-200 font-bold">
                       <Bike size={20} className="mr-2 text-slate-500 dark:text-slate-400" />
                       2 Wheelers
@@ -467,20 +568,34 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                       >+</button>
                    </div>
                 </div>
-                {vehicle2WCount > 0 && (
-                    <input 
-                      type="text" 
-                      value={vehicle2WNumbers}
-                      onChange={(e) => setVehicle2WNumbers(e.target.value)}
-                      placeholder="e.g. MH 04 AB 1234, MH 04 XY 5678"
-                      className="w-full px-4 py-3 border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-slate-800 dark:text-white font-mono text-sm bg-white dark:bg-slate-800"
-                    />
-                )}
+                <div>
+                   <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1.5">2-Wheeler Sticker Number</label>
+                   <div className="relative">
+                      <Tag size={16} className="absolute left-3 top-3.5 text-slate-400" />
+                      <input 
+                        type="text" 
+                        value={parkingStickerNo}
+                        onChange={(e) => setParkingStickerNo(e.target.value)}
+                        placeholder="e.g. 001"
+                        className="w-full pl-9 pr-4 py-2.5 border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-slate-800 dark:text-white font-mono font-bold text-sm bg-white dark:bg-slate-800"
+                      />
+                   </div>
+                </div>
+                <div>
+                   <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1.5">2W Vehicle No. (XXXX-XX-XXXX)</label>
+                   <input 
+                     type="text" 
+                     value={vehicle2WNumbers}
+                     onChange={(e) => setVehicle2WNumbers(formatVehicleInputLive(e.target.value))}
+                     placeholder="e.g. MH01-ES-5796, MH04-XY-5678"
+                     className="w-full px-4 py-3 border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-slate-800 dark:text-white font-mono text-sm uppercase bg-white dark:bg-slate-800"
+                   />
+                </div>
              </div>
 
              {/* 4 Wheelers */}
-             <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between mb-3">
+             <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
                    <div className="flex items-center text-slate-700 dark:text-slate-200 font-bold">
                       <Car size={20} className="mr-2 text-slate-500 dark:text-slate-400" />
                       4 Wheelers
@@ -497,15 +612,16 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                       >+</button>
                    </div>
                 </div>
-                {vehicle4WCount > 0 && (
-                    <input 
-                      type="text" 
-                      value={vehicle4WNumbers}
-                      onChange={(e) => setVehicle4WNumbers(e.target.value)}
-                      placeholder="e.g. MH 04 CD 9999"
-                      className="w-full px-4 py-3 border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-slate-800 dark:text-white font-mono text-sm bg-white dark:bg-slate-800"
-                    />
-                )}
+                <div>
+                   <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1.5">4W Vehicle No. (XXXX-XX-XXXX)</label>
+                   <input 
+                     type="text" 
+                     value={vehicle4WNumbers}
+                     onChange={(e) => setVehicle4WNumbers(formatVehicleInputLive(e.target.value))}
+                     placeholder="e.g. MH04-CD-9999"
+                     className="w-full px-4 py-3 border border-slate-300 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-slate-800 dark:text-white font-mono text-sm uppercase bg-white dark:bg-slate-800"
+                   />
+                </div>
              </div>
           </section>
 

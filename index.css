@@ -37,15 +37,36 @@ body {
 }
 
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+  html, body, #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: white !important;
+    color: black !important;
+  }
   body * {
     visibility: hidden;
-    overflow: visible !important;
   }
   #printable-section, #printable-section *,
+  #vendor-ledger-print, #vendor-ledger-print *,
   #receipt-card, #receipt-card * {
     visibility: visible;
   }
-  #printable-section, #receipt-card {
+  #printable-section, #vendor-ledger-print {
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: white !important;
+    color: black !important;
+    box-shadow: none !important;
+  }
+  #receipt-card {
     position: absolute;
     left: 50%;
     top: 20px;
@@ -61,7 +82,6 @@ body {
   .no-print {
     display: none !important;
   }
-  /* Ensure background colors print */
   * {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;

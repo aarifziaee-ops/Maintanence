@@ -1,5 +1,6 @@
 
 export const TOTAL_FLATS = 231;
+export const TOTAL_4W_STICKERS = 26;
 export const MAINTENANCE_AMOUNT = 2000;
 export const BUILDING_NAME = "Continental Heights B Wing";
 

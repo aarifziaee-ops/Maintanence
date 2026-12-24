@@ -2,7 +2,7 @@
 import React, { useState, useMemo } from 'react';
 import { AppState } from '../types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis } from 'recharts';
-import { MAINTENANCE_AMOUNT } from '../constants';
+import { MAINTENANCE_AMOUNT, TOTAL_4W_STICKERS } from '../constants';
 import { formatCurrency, calculateMaintenanceForMonth, calculateParking2WForMonth, getTransactionsForMonth, calculateExpectedTotalBefore, getOutstandingBreakdown, shiftMonthString, formatMonthLabel, getTodayDateString } from '../utils/helpers';
 import { getBillingSettings } from '../services/storageService';
 import { Users, IndianRupee, AlertCircle, Percent, BarChart3, CalendarCheck, ChevronLeft, ChevronRight, Calendar, Wallet, Bike, Car } from 'lucide-react';
@@ -337,10 +337,14 @@ const Dashboard: React.FC<DashboardProps> = ({ state }) => {
               <span className="text-[10px] font-bold uppercase tracking-wider">4W Stickers Issued</span>
             </div>
             <p className="text-xl font-bold text-slate-800 dark:text-white leading-tight">
-              {stats.fourWheelerStickersIssued} <span className="text-sm text-slate-400 font-normal">/ {state.flats.length}</span>
+              {stats.fourWheelerStickersIssued} <span className="text-sm text-slate-400 font-normal">/ {TOTAL_4W_STICKERS}</span>
             </p>
             <p className="text-[10px] text-slate-400 mt-1">
-              {stats.fourWheelerDataFlats} vehicle records (data only)
+              {stats.fourWheelerStickersIssued <= TOTAL_4W_STICKERS
+                ? `${TOTAL_4W_STICKERS - stats.fourWheelerStickersIssued} left`
+                : `${stats.fourWheelerStickersIssued - TOTAL_4W_STICKERS} over limit`}
+              {' • '}
+              {stats.fourWheelerDataFlats} vehicle records
             </p>
         </div>
       </div>

@@ -3,6 +3,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import { AppState, Flat } from '../types';
 import { updateFlatDetails, bulkUpdateFlatsParking, getBillingSettings } from '../services/storageService';
 import { downloadParkingStickerSampleCsv } from '../utils/helpers';
+import { TOTAL_4W_STICKERS } from '../constants';
 import { Search, Building, User, Phone, Mail, Save, ArrowLeft, Bike, Car, Home, LayoutDashboard, List, PieChart as PieIcon, Edit2, Tag, AlertTriangle, Upload, Download, CheckCircle2, X } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
 
@@ -171,6 +172,14 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
       .filter((f) => f.id !== selectedFlatId && (f.parking4WStickerNo || '').trim().toUpperCase() === clean)
       .map((f) => f.flatNumber);
   }, [parking4WStickerNo, selectedFlatId, state.flats]);
+
+  const other4WStickersCount = useMemo(() => {
+    return state.flats.filter(
+      (f) => f.id !== selectedFlatId && Boolean((f.parking4WStickerNo || '').trim())
+    ).length;
+  }, [selectedFlatId, state.flats]);
+
+  const effective4WStickersUsed = other4WStickersCount + (parking4WStickerNo.trim() ? 1 : 0);
 
   const handleSelectFlat = (flat: Flat) => {
     setSelectedFlatId(flat.id);
@@ -896,9 +905,13 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
              {/* 4 Wheelers */}
              <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="flex items-center justify-between">
-                   <div className="flex items-center text-slate-700 dark:text-slate-200 font-bold">
-                      <Car size={20} className="mr-2 text-emerald-500" />
-                      4 Wheelers <span className="ml-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">Data Only (Rs. 0)</span>
+                   <div className="flex items-center flex-wrap gap-1.5 text-slate-700 dark:text-slate-200 font-bold">
+                      <Car size={20} className="mr-1 text-emerald-500" />
+                      4 Wheelers
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">Data Only (Rs. 0)</span>
+                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${effective4WStickersUsed > TOTAL_4W_STICKERS ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300' : 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300'}`}>
+                        {effective4WStickersUsed} / {TOTAL_4W_STICKERS} Stickers
+                      </span>
                    </div>
                    <div className="flex items-center space-x-3 bg-slate-50 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-1">
                       <button 
@@ -916,16 +929,16 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                     <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1.5">4W Sticker Number (Separate)</label>
+                     <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1.5">4W Sticker Number (Max {TOTAL_4W_STICKERS})</label>
                      <div className="relative">
                         <Tag size={16} className="absolute left-3 top-3.5 text-slate-400" />
                         <input 
                           type="text" 
                           value={parking4WStickerNo}
                           onChange={(e) => setParking4WStickerNo(e.target.value)}
-                          placeholder="e.g. FW-001 (Optional)"
+                          placeholder="e.g. FW-001 to FW-026 (Optional)"
                           className={`w-full pl-9 pr-4 py-2.5 border rounded-lg focus:ring-2 outline-none font-mono font-bold text-sm uppercase bg-white dark:bg-slate-800 ${
-                            editDuplicate4WFlats.length > 0
+                            editDuplicate4WFlats.length > 0 || effective4WStickersUsed > TOTAL_4W_STICKERS
                               ? 'border-red-500 text-red-700 dark:text-red-300 focus:ring-red-500'
                               : 'border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white focus:ring-blue-500'
                           }`}
@@ -934,6 +947,11 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                      {editDuplicate4WFlats.length > 0 && (
                        <p className="mt-1 text-[11px] font-bold text-red-600 dark:text-red-400 flex items-center gap-1">
                          <AlertTriangle size={12} /> Duplicate 4W sticker on: {editDuplicate4WFlats.join(', ')}
+                       </p>
+                     )}
+                     {effective4WStickersUsed > TOTAL_4W_STICKERS && (
+                       <p className="mt-1 text-[11px] font-bold text-red-600 dark:text-red-400 flex items-center gap-1">
+                         <AlertTriangle size={12} /> Only {TOTAL_4W_STICKERS} four-wheeler stickers are available ({other4WStickersCount} already allotted).
                        </p>
                      )}
                   </div>

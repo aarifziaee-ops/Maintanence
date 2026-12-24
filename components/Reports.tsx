@@ -5,7 +5,7 @@ import { generateMonthlyInvoicesForMonth, getBillingSettings, updateInvoiceRecor
 import { formatCurrency, formatDate, generateWhatsAppLink, getTodayDateString, generateReminderLink, generateSmartBillLink, getOutstandingBreakdown, generateDetailedReminderLink, calculateExpectedTotalBefore, calculateMaintenanceForMonth, calculateParking2WForMonth, getTransactionsForMonth, parseMonthsFromRemarks, shiftMonthString, formatMonthLabel, parseLocalDate, getWhatsAppChatUrl } from '../utils/helpers';
 import { exportVectorPDF, exportIndividualDemandPDF, exportConsolidatedDemandPDF, formatPdfCurrency, formatPdfDate, formatPdfShortDate } from '../utils/pdfExport';
 import { Users, Clock, AlertCircle, Share2, Edit2, Calendar, Download, MessageCircle, FileText, CheckCircle2, CalendarDays, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Sparkles, Search, X, ScrollText, Bike, Banknote, AlertTriangle, PlusCircle } from 'lucide-react';
-import { MAINTENANCE_AMOUNT } from '../constants';
+import { MAINTENANCE_AMOUNT, TOTAL_4W_STICKERS } from '../constants';
 
 interface ReportsProps {
   state: AppState;
@@ -826,17 +826,18 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     if (activeTab === 'PARKING') {
       const active2WCount = parkingReportData.filter((r) => r.parking2WActive).length;
       const recorded4WCount = parkingReportData.filter((r) => r.has4WData).length;
+      const total4WStickersAllotted = state.flats.filter((f) => Boolean((f.parking4WStickerNo || '').trim())).length;
       const monthly2WTotal = parkingReportData.reduce((s, r) => s + r.monthlyFee, 0);
 
       exportVectorPDF({
         filename: `Parking_Directory_${getTodayDateString()}.pdf`,
         title: 'Parking Allocation & Vehicle Register',
-        subtitle: `As of ${formatPdfDate(getTodayDateString())}  |  2W Rate: ${formatPdfCurrency(billingSettings.parking2WRate)}/mo (4W Data Only)`,
+        subtitle: `As of ${formatPdfDate(getTodayDateString())}  |  2W Rate: ${formatPdfCurrency(billingSettings.parking2WRate)}/mo (4W: ${total4WStickersAllotted}/${TOTAL_4W_STICKERS} Stickers)`,
         orientation: 'landscape',
         summary: [
           { label: 'Flats Listed', value: `${parkingReportData.length}` },
           { label: 'Active 2W Stickers', value: `${active2WCount}` },
-          { label: '4W Vehicles (Data)', value: `${recorded4WCount}` },
+          { label: '4W Stickers / Cars', value: `${total4WStickersAllotted}/${TOTAL_4W_STICKERS} (${recorded4WCount} Data)` },
           { label: 'Monthly 2W Billing', value: formatPdfCurrency(monthly2WTotal) },
         ],
         sections: [
@@ -1913,6 +1914,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
   const renderParkingReport = () => {
     const active2W = parkingReportData.filter((r) => r.parking2WActive).length;
     const total4W = parkingReportData.filter((r) => r.has4WData).length;
+    const total4WStickers = state.flats.filter((f) => Boolean((f.parking4WStickerNo || '').trim())).length;
     const dupCount = parkingReportData.filter((r) => r.dup2W || r.dup4W).length;
     const monthly2WRevenue = parkingReportData.reduce((s, r) => s + r.monthlyFee, 0);
 
@@ -1922,7 +1924,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
           <div>
             <h2 className="text-lg font-bold text-slate-800 dark:text-white">Parking Register & Sticker Report</h2>
             <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">
-              2-Wheeler Billed (₹{billingSettings.parking2WRate}/mo) • 4-Wheeler Data Only
+              2-Wheeler Billed (₹{billingSettings.parking2WRate}/mo) • 4-Wheeler ({total4WStickers}/{TOTAL_4W_STICKERS} Stickers • Data Only)
             </p>
           </div>
           <button
@@ -1945,8 +1947,10 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
             <p className="text-lg font-black text-indigo-600 dark:text-indigo-400">{active2W}</p>
           </div>
           <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
-            <p className="text-[10px] uppercase font-bold text-slate-400">4W Recorded</p>
-            <p className="text-lg font-black text-slate-800 dark:text-white">{total4W}</p>
+            <p className="text-[10px] uppercase font-bold text-amber-500">4W Stickers ({total4W} Cars)</p>
+            <p className="text-lg font-black text-slate-800 dark:text-white">
+              {total4WStickers} <span className="text-xs font-semibold text-slate-400">/ {TOTAL_4W_STICKERS}</span>
+            </p>
           </div>
           <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
             <p className="text-[10px] uppercase font-bold text-emerald-500">Est. Monthly 2W Fee</p>

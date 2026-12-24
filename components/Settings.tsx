@@ -1,9 +1,9 @@
 
 import React, { useRef, useState, useEffect } from 'react';
 import { AppState } from '../types';
-import { updateFlatsFromCSV, exportDataAsJSON, importDataFromJSON, importTransactionsFromCSV, createSystemSnapshot, restoreSystemSnapshot, getSnapshotTimestamp, syncFromCloud, importFinancialRecordsFromCSV, clearFinancialRecords, uploadCurrentDataToCloud, saveCloudConfig, getCloudConfig, updateTheme, setLastReceiptNo, recoverLegacyData } from '../services/storageService';
+import { updateFlatsFromCSV, exportDataAsJSON, importDataFromJSON, importTransactionsFromCSV, createSystemSnapshot, restoreSystemSnapshot, getSnapshotTimestamp, syncFromCloud, importFinancialRecordsFromCSV, clearFinancialRecords, uploadCurrentDataToCloud, saveCloudConfig, getCloudConfig, updateTheme, setLastReceiptNo, recoverLegacyData, updateBillingSettings, getBillingSettings } from '../services/storageService';
 import { downloadSampleCsv, downloadTransactionSampleCsv, downloadFinanceSampleCsv, downloadOutstandingSampleCsv } from '../utils/helpers';
-import { Upload, Download, FileText, CheckCircle, AlertTriangle, Database, Save, Receipt, RefreshCw, RotateCcw, History, Smartphone, Cloud, Wallet, Trash2, Lock, ArrowUpCircle, X, ChevronDown, ChevronUp, Moon, Sun } from 'lucide-react';
+import { Upload, Download, FileText, CheckCircle, AlertTriangle, Database, Save, Receipt, RefreshCw, RotateCcw, History, Smartphone, Cloud, Wallet, Trash2, Lock, ArrowUpCircle, X, ChevronDown, ChevronUp, Moon, Sun, Bike, ShieldCheck } from 'lucide-react';
 import { initFirebase } from '../services/firebaseService';
 
 interface SettingsProps {
@@ -119,6 +119,43 @@ const Settings: React.FC<SettingsProps> = ({ state, refreshState }) => {
 
   const [startReceiptNo, setStartReceiptNo] = useState<string>('');
 
+  // Billing & 2-Wheeler Parking Settings State
+  const currentBilling = getBillingSettings(state);
+  const [parking2WRateInput, setParking2WRateInput] = useState<string>(String(currentBilling.parking2WRate ?? 100));
+  const [parking2WEffectiveInput, setParking2WEffectiveInput] = useState<string>(currentBilling.parking2WEffectiveMonth || '2027-01');
+  const [invoiceStartInput, setInvoiceStartInput] = useState<string>(currentBilling.invoiceStartMonth || '2027-01');
+
+  useEffect(() => {
+    const b = getBillingSettings(state);
+    setParking2WRateInput(String(b.parking2WRate ?? 100));
+    setParking2WEffectiveInput(b.parking2WEffectiveMonth || '2027-01');
+    setInvoiceStartInput(b.invoiceStartMonth || '2027-01');
+  }, [state.billingSettings]);
+
+  const handleSaveBillingSettings = () => {
+    const parsedRate = Number(parking2WRateInput);
+    if (isNaN(parsedRate) || parsedRate < 0) {
+      setStatus({ type: 'error', message: 'Please enter a valid 2-wheeler parking monthly rate.' });
+      return;
+    }
+    const eff = parking2WEffectiveInput.trim() || '2027-01';
+    const invStart = invoiceStartInput.trim() || '2027-01';
+    if (!/^\d{4}-\d{2}$/.test(eff) || !/^\d{4}-\d{2}$/.test(invStart)) {
+      setStatus({ type: 'error', message: 'Effective month and invoice start month must be in YYYY-MM format (e.g. 2027-01).' });
+      return;
+    }
+    const newState = updateBillingSettings(state, {
+      parking2WRate: parsedRate,
+      parking2WEffectiveMonth: eff,
+      invoiceStartMonth: invStart,
+    });
+    refreshState(newState);
+    setStatus({
+      type: 'success',
+      message: `Saved! 2W Parking Rate: Rs. ${parsedRate}/mo from ${eff}, Monthly Invoices starting ${invStart}.`
+    });
+  };
+
   const handleUpdateStartReceiptNo = () => {
       const val = parseInt(startReceiptNo);
       if (!isNaN(val) && val >= 0) {
@@ -158,10 +195,14 @@ const Settings: React.FC<SettingsProps> = ({ state, refreshState }) => {
     }
 
     // Listen for PWA install prompt
-    window.addEventListener('beforeinstallprompt', (e) => {
+    const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e);
-    });
+    };
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    };
   }, []);
 
   const handleInstallClick = () => {
@@ -484,20 +525,80 @@ const Settings: React.FC<SettingsProps> = ({ state, refreshState }) => {
       {/* SECTION: CLOUD DATABASE */}
       
 
+      {/* SECTION: 2-WHEELER PARKING & INVOICE SETTINGS */}
+      <section>
+        <h3 className="text-sm font-bold text-slate-500 dark:text-slate-400 uppercase mb-3 flex items-center">
+          <Bike size={16} className="mr-2" />
+          2-Wheeler Parking & Monthly Invoicing
+        </h3>
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Pre-2027 records remain untouched. Two-wheeler parking fee applies only to flats with an active 2W sticker from the effective month onward. Four-wheeler parking is data-only (Rs. 0).
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                2W Parking Rate (Rs./mo)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={parking2WRateInput}
+                onChange={(e) => setParking2WRateInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                Parking Effective Month
+              </label>
+              <input
+                type="month"
+                value={parking2WEffectiveInput}
+                onChange={(e) => setParking2WEffectiveInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                Invoices Start Month
+              </label>
+              <input
+                type="month"
+                value={invoiceStartInput}
+                onChange={(e) => setInvoiceStartInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+
+          <button
+            onClick={handleSaveBillingSettings}
+            className="w-full sm:w-auto px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl flex items-center justify-center space-x-2 transition-colors shadow-sm"
+          >
+            <Save size={16} />
+            <span>Save Parking & Invoice Settings</span>
+          </button>
+        </div>
+      </section>
+
       {/* SECTION: SYSTEM RESTORE POINT */}
       <section>
         <h3 className="text-sm font-bold text-slate-500 dark:text-slate-400 uppercase mb-3 flex items-center">
           <History size={16} className="mr-2" />
           System Restore Point
         </h3>
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
-            <div className="flex justify-between items-center mb-4">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+            <div className="flex justify-between items-center">
                 <div>
                    <p className="text-sm text-slate-600 dark:text-slate-300">Save current state safely.</p>
                    {snapshotTime ? (
                        <p className="text-xs text-green-600 dark:text-green-400 font-medium mt-1">Last Saved: {snapshotTime}</p>
                    ) : (
-                       <p className="text-xs text-slate-400 mt-1 italic">No restore point saved.</p>
+                       <p className="text-xs text-slate-400 mt-1 italic">No local restore point saved.</p>
                    )}
                 </div>
             </div>
@@ -517,6 +618,23 @@ const Settings: React.FC<SettingsProps> = ({ state, refreshState }) => {
                     <RotateCcw size={16} />
                     <span>Restore Point</span>
                  </button>
+            </div>
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start space-x-2">
+                <ShieldCheck size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold text-slate-700 dark:text-slate-200">Pre-2027 Working State Restore Point</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Saved on server before parking &amp; invoicing implementation. Re-import via &ldquo;Restore DB&rdquo; anytime.</p>
+                </div>
+              </div>
+              <a
+                href="/api/restore-point"
+                download="restore_point_pre_parking_2027.json"
+                className="inline-flex items-center justify-center space-x-1.5 px-3.5 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors shrink-0"
+              >
+                <Download size={14} />
+                <span>Download Pre-2027 Backup</span>
+              </a>
             </div>
         </div>
       </section>

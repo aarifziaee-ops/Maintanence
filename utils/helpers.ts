@@ -1,6 +1,13 @@
 
 import { BUILDING_NAME, MAINTENANCE_AMOUNT } from '../constants';
-import { Flat } from '../types';
+import { BillingSettings, Flat, Transaction } from '../types';
+
+export const DEFAULT_BILLING_SETTINGS: BillingSettings = {
+  parking2WRate: 100,
+  parking2WEffectiveMonth: '2027-01',
+  invoiceStartMonth: '2027-01',
+  lastInvoiceSeq: 0,
+};
 
 export const calculateMaintenanceForMonth = (flat: { isRented?: boolean }, year: number, month: number): number => {
   if (year === 2025 && month === 11) {
@@ -10,6 +17,62 @@ export const calculateMaintenanceForMonth = (flat: { isRented?: boolean }, year:
     return 2000;
   }
   return flat.isRented ? 2800 : 2500;
+};
+
+export const calculateParking2WForMonth = (
+  flat: Partial<Flat> | undefined,
+  year: number,
+  month: number,
+  settings?: BillingSettings
+): number => {
+  if (!flat || !flat.parking2WActive) return 0;
+  const monthStr = `${year}-${String(month).padStart(2, '0')}`;
+  const effective = settings?.parking2WEffectiveMonth || DEFAULT_BILLING_SETTINGS.parking2WEffectiveMonth;
+  if (monthStr < effective) return 0;
+  if (flat.parking2WStartMonth && monthStr < flat.parking2WStartMonth) return 0;
+  if (flat.parking2WEndMonth && monthStr > flat.parking2WEndMonth) return 0;
+  const rate = Number(settings?.parking2WRate ?? DEFAULT_BILLING_SETTINGS.parking2WRate);
+  return isNaN(rate) || rate < 0 ? 0 : rate;
+};
+
+export const calculateTotalDueForMonth = (
+  flat: Partial<Flat> & { isRented?: boolean },
+  year: number,
+  month: number,
+  settings?: BillingSettings
+): number => {
+  return calculateMaintenanceForMonth(flat, year, month) + calculateParking2WForMonth(flat, year, month, settings);
+};
+
+export const computeAdvanceCreditForMonth = (
+  flat: Flat,
+  targetMonthStr: string,
+  transactions: Transaction[]
+): number => {
+  let credit = 0;
+  for (const t of transactions) {
+    if (t.flatId !== flat.id && t.flatNumber !== flat.flatNumber) continue;
+    // Skip transactions already explicitly linked to invoices to avoid double counting
+    if (t.invoiceIds && t.invoiceIds.trim()) continue;
+    const covered = parseMonthsFromRemarks(t.remarks, t.date);
+    if (!covered.includes(targetMonthStr)) continue;
+    if (covered.length === 1) {
+      credit += Number(t.amount) || 0;
+    } else {
+      const weights = covered.map((mStr) => {
+        const [y, m] = mStr.split('-');
+        return calculateMaintenanceForMonth(flat, parseInt(y, 10), parseInt(m, 10));
+      });
+      const totalWeight = weights.reduce((a, b) => a + b, 0);
+      const targetIdx = covered.indexOf(targetMonthStr);
+      if (totalWeight > 0 && targetIdx !== -1) {
+        credit += Math.round((Number(t.amount) || 0) * (weights[targetIdx] / totalWeight));
+      } else {
+        credit += Math.round((Number(t.amount) || 0) / covered.length);
+      }
+    }
+  }
+  return credit;
 };
 
 export const calculateExpectedTotalBefore = (flat: { isRented?: boolean }, epochYear: number, epochMonth: number, targetYear: number, targetMonth: number): number => {
@@ -36,9 +99,18 @@ export const formatCurrency = (amount: number): string => {
   }).format(amount);
 };
 
+export const parseLocalDate = (dateString: string): Date => {
+  if (!dateString) return new Date(NaN);
+  const trimmed = dateString.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return new Date(`${trimmed}T12:00:00`);
+  }
+  return new Date(trimmed);
+};
+
 export const formatDate = (dateString: string): string => {
   if (!dateString) return '';
-  const date = new Date(dateString);
+  const date = parseLocalDate(dateString);
   if (isNaN(date.getTime())) return 'Invalid Date';
   
   try {
@@ -54,7 +126,7 @@ export const formatDate = (dateString: string): string => {
 
 export const formatMonthYear = (dateString: string): string => {
   if (!dateString) return '';
-  const date = new Date(dateString);
+  const date = parseLocalDate(dateString);
   if (isNaN(date.getTime())) return '';
   
   try {
@@ -65,6 +137,32 @@ export const formatMonthYear = (dateString: string): string => {
   } catch (error) {
     return '';
   }
+};
+
+export const shiftMonthString = (monthStr: string, delta: number): string => {
+  const parts = (monthStr || '').split('-');
+  if (parts.length !== 2) return monthStr;
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10);
+  if (isNaN(year) || isNaN(month)) return monthStr;
+  const totalMonths = year * 12 + (month - 1) + delta;
+  const nextYear = Math.floor(totalMonths / 12);
+  const nextMonth = ((totalMonths % 12) + 12) % 12 + 1;
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
+};
+
+export const formatMonthLabel = (
+  monthStr: string,
+  options: { month?: 'long' | 'short'; includeYear?: boolean } = {}
+): string => {
+  const { month = 'long', includeYear = true } = options;
+  const parts = (monthStr || '').split('-');
+  if (parts.length !== 2) return monthStr;
+  const year = parseInt(parts[0], 10);
+  const monthNum = parseInt(parts[1], 10);
+  if (isNaN(year) || isNaN(monthNum) || monthNum < 1 || monthNum > 12) return monthStr;
+  const d = new Date(year, monthNum - 1, 15);
+  return d.toLocaleDateString('en-IN', includeYear ? { month, year: 'numeric' } : { month });
 };
 
 const MONTHS_LONG = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -94,7 +192,7 @@ export const parseMonthsFromRemarks = (remarks: string | undefined, dateStr: str
   }
 
   if (!remarks || !remarks.trim()) {
-    const res = [dateStr ? dateStr.substring(0, 7) : new Date().toISOString().substring(0, 7)];
+    const res = [dateStr ? dateStr.substring(0, 7) : getTodayDateString().substring(0, 7)];
     remarksMonthCache.set(cacheKey, res);
     return res;
   }
@@ -102,7 +200,7 @@ export const parseMonthsFromRemarks = (remarks: string | undefined, dateStr: str
   const rm = remarks.toLowerCase();
 
   if (rm.includes('[') && rm.includes(']')) {
-    const res = [dateStr ? dateStr.substring(0, 7) : new Date().toISOString().substring(0, 7)];
+    const res = [dateStr ? dateStr.substring(0, 7) : getTodayDateString().substring(0, 7)];
     remarksMonthCache.set(cacheKey, res);
     return res;
   }
@@ -133,7 +231,7 @@ export const parseMonthsFromRemarks = (remarks: string | undefined, dateStr: str
     return uniqueMonths;
   }
 
-  const res = [dateStr ? dateStr.substring(0, 7) : new Date().toISOString().substring(0, 7)];
+  const res = [dateStr ? dateStr.substring(0, 7) : getTodayDateString().substring(0, 7)];
   remarksMonthCache.set(cacheKey, res);
   return res;
 };
@@ -183,6 +281,11 @@ const getCleanLocalMobile = (mobile: string): string => {
   return clean;
 };
 
+export const getWhatsAppChatUrl = (mobile: string): string => {
+  const clean = getCleanLocalMobile(mobile);
+  return clean ? `https://wa.me/${clean}` : '#';
+};
+
 export const getPaymentPeriodFromRemarksOrDate = (remarks?: string, dateStr?: string): string => {
   if (remarks && remarks.trim()) {
     return remarks.trim();
@@ -228,13 +331,17 @@ export const generateWhatsAppLink = (
   flat: string, 
   amount: number, 
   date: string,
-  remarks?: string
+  remarks?: string,
+  breakdownText?: string,
+  invoiceIds?: string
 ): string => {
   const cleanMobile = getCleanLocalMobile(mobile);
   if (!cleanMobile) return '#';
   const period = getPaymentPeriodFromRemarksOrDate(remarks, date);
   const periodLine = period ? `\nFor Month / Period: *${period}*` : '';
-  const message = `*PAYMENT RECEIPT*\n${BUILDING_NAME}\n\nReceipt No: ${receiptNo}\nDate: ${date}\n\nReceived with thanks from:\nName: *${name}*\nFlat No: *${flat}*${periodLine}\n\nAmount: *Rs. ${amount}*\n(${amountToWords(amount)})\n\nStatus: *PAID*\n\nThank you for your timely payment.`;
+  const invoiceLine = invoiceIds ? `\nAgainst Invoice: *${invoiceIds}*` : '';
+  const breakdownBlock = breakdownText ? `\n\n*Charges Breakup:*\n${breakdownText}` : '';
+  const message = `*PAYMENT RECEIPT*\n${BUILDING_NAME}\n\nReceipt No: ${receiptNo}\nDate: ${date}${invoiceLine}\n\nReceived with thanks from:\nName: *${name}*\nFlat No: *${flat}*${periodLine}${breakdownBlock}\n\nTotal Paid: *Rs. ${amount}*\n(${amountToWords(amount)})\n\nStatus: *PAID*\n\nThank you for your timely payment.`;
   return `https://wa.me/${cleanMobile}?text=${encodeURIComponent(message)}`;
 };
 
@@ -319,7 +426,9 @@ export const generateSmartBillLink = (
   arrears: number, 
   total: number,
   breakdown: { monthName: string, amount: number, year: number }[] = [],
-  isRented?: boolean
+  isRented?: boolean,
+  parking2WAmount: number = 0,
+  invoiceNo?: string
 ): string => {
   const cleanMobile = getCleanLocalMobile(mobile);
   if (!cleanMobile) return '#';
@@ -334,9 +443,15 @@ export const generateSmartBillLink = (
      arrearsText = `\nAdvance Balance: *Rs. ${Math.abs(arrears)}*`;
   }
     
-  const currentText = current > 0 ? `Rs. ${current}` : 'Rs. 0 (Already Paid)';
+  const maintPart = Math.max(0, current - parking2WAmount);
+  const currentLines = current > 0
+    ? (parking2WAmount > 0
+        ? `Maintenance Charge: *Rs. ${maintPart}*\n2-Wheeler Parking: *Rs. ${parking2WAmount}*`
+        : `Current Month Maintenance: *Rs. ${current}*`)
+    : 'Current Month: *Rs. 0 (Already Paid)*';
+  const invoiceLine = invoiceNo ? `\nInvoice No: *${invoiceNo}*` : '';
   const rateStatus = isRented ? 'Rented (Rs. 2,800/mo)' : 'Owner Staying (Rs. 2,500/mo)';
-  const message = `*MAINTENANCE INVOICE / BILL*\n${BUILDING_NAME}\n\nDear ${name || 'Member'},\n\nYour maintenance invoice for *${monthStr}* (1st of month) has been generated for Flat *${flat}*.\n\nStatus / Rate: *${rateStatus}*\nCurrent Month: *${currentText}*${arrearsText}\n*Total Payable: Rs. ${total}*\n\nPlease pay by the 10th of every month so that we can run the services of the building.\n\nSociety office timing is from 8:00 PM to 10:00 PM.\n\nThank you.\nContinental Heights Managing Committee`;
+  const message = `*MAINTENANCE INVOICE / BILL*\n${BUILDING_NAME}${invoiceLine}\n\nDear ${name || 'Member'},\n\nYour maintenance invoice for *${monthStr}* (1st of month) has been generated for Flat *${flat}*.\n\nStatus / Rate: *${rateStatus}*\n${currentLines}${arrearsText}\n*Total Payable: Rs. ${total}*\n\nPlease pay by the 10th of every month so that we can run the services of the building.\n\nSociety office timing is from 8:00 PM to 10:00 PM.\n\nThank you.\nContinental Heights Managing Committee`;
   
   return `https://wa.me/${cleanMobile}?text=${encodeURIComponent(message)}`;
 };
@@ -601,6 +716,19 @@ export const downloadFinanceSampleCsv = () => {
   const url = URL.createObjectURL(blob);
   link.setAttribute("href", url);
   link.setAttribute("download", "finance_import_sample.csv");
+  link.style.visibility = 'hidden';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
+
+export const downloadParkingStickerSampleCsv = () => {
+  const csvContent = "Flat Number,2W Active,2W Sticker No,2W Vehicle No,Start Month,End Month\nB-0801,YES,S-001,MH01-AB-1234,2027-01,\nB-0802,YES,S-002,MH04-CD-5678,2027-01,\nB-0803,NO,,,2027-01,";
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(blob);
+  link.setAttribute("href", url);
+  link.setAttribute("download", "two_wheeler_stickers_template.csv");
   link.style.visibility = 'hidden';
   document.body.appendChild(link);
   link.click();

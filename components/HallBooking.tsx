@@ -138,7 +138,11 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
   };
 
   const parseDateParts = (dateStr: string) => {
-    const date = new Date(dateStr);
+    const trimmed = (dateStr || '').trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? new Date(`${trimmed}T12:00:00`) : new Date(trimmed);
+    if (isNaN(date.getTime())) {
+      return { day: '-', month: '-', year: '-' };
+    }
     return {
       day: date.getDate(),
       month: date.toLocaleDateString('en-IN', { month: 'short' }).toUpperCase(),
@@ -149,7 +153,8 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
   const isPrepRequired = (bookingDateStr: string) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const event = new Date(bookingDateStr);
+    const trimmed = (bookingDateStr || '').trim();
+    const event = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? new Date(`${trimmed}T00:00:00`) : new Date(trimmed);
     event.setHours(0, 0, 0, 0);
     
     const diffTime = event.getTime() - today.getTime();

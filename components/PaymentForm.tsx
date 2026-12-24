@@ -1,12 +1,12 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { AppState, PaymentStatus, Transaction } from '../types';
-import { processPayment, deleteTransaction, updateTransaction, getNextReceiptNoForMonth, saveData } from '../services/storageService';
-import { generateWhatsAppLink, amountToWords, formatDate, formatCurrency, getTodayDateString, calculateMaintenanceForMonth, getTransactionsForMonth, getOutstandingBreakdown, sanitizeDocumentStyles } from '../utils/helpers';
+import { AppState, PaymentStatus, Transaction, Invoice, FinancialRecord } from '../types';
+import { processPayment, deleteTransaction, updateTransaction, getNextReceiptNoForMonth, saveData, getBillingSettings, InvoiceAllocationItem } from '../services/storageService';
+import { generateWhatsAppLink, amountToWords, formatDate, formatCurrency, getTodayDateString, calculateMaintenanceForMonth, calculateParking2WForMonth, calculateTotalDueForMonth, getTransactionsForMonth, formatMonthLabel } from '../utils/helpers';
 import { downloadReceiptPNG } from '../utils/receiptImage';
-import { CheckCircle2, Share2, Search, ArrowRight, Trash2, Edit2, History, PlusCircle, AlertCircle, RefreshCw, Image as ImageIcon, Download, MessageCircle, Tag, UserCheck, CreditCard } from 'lucide-react';
+import { exportReceiptPDF } from '../utils/pdfExport';
+import { CheckCircle2, Share2, Search, ArrowRight, Trash2, Edit2, History, PlusCircle, AlertCircle, RefreshCw, Image as ImageIcon, Download, MessageCircle, Tag, UserCheck, CreditCard, FileText } from 'lucide-react';
 import { MAINTENANCE_AMOUNT } from '../constants';
-import { FinancialRecord } from '../types';
 
 interface PaymentFormProps {
   state: AppState;
@@ -38,9 +38,12 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
   const [paymentMode, setPaymentMode] = useState<'CASH' | 'BANK'>('CASH');
   const [manualReceiptNo, setManualReceiptNo] = useState<string>('');
   const [remarks, setRemarks] = useState<string>('');
-  const [outstandingBalances, setOutstandingBalances] = useState<any[]>([]); // New state
-  const [selectedMonths, setSelectedMonths] = useState<number[]>([]); // Stores indices of selected outstanding balances
-  const [selectedAdvanceMonths, setSelectedAdvanceMonths] = useState<string[]>([]); // Stores selected advance month strings
+  const [outstandingBalances, setOutstandingBalances] = useState<any[]>([]); // Pre-2027 DB balances
+  const [selectedMonths, setSelectedMonths] = useState<number[]>([]); // Selected indices of outstandingBalances
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]); // Selected 2027+ open invoices
+  const [selectedAdvanceMonths, setSelectedAdvanceMonths] = useState<string[]>([]); // Selected advance months
+
+  const billingSettings = useMemo(() => getBillingSettings(state), [state]);
 
   // Preview Receipt No
   const [previewReceiptNo, setPreviewReceiptNo] = useState<number>(1);
@@ -66,14 +69,31 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
     isDuplicate?: boolean;
     remarks?: string;
     rawDate?: string;
+    invoiceIds?: string;
+    breakdownText?: string;
   } | null>(null);
+
+  const openFlatInvoices = useMemo<Invoice[]>(() => {
+    if (!selectedFlatId) return [];
+    const flatObj = state.flats.find((f) => f.id === selectedFlatId);
+    return (state.invoices || [])
+      .filter(
+        (inv) =>
+          (inv.flatId === selectedFlatId || (flatObj && inv.flatNumber === flatObj.flatNumber)) &&
+          inv.status !== 'PAID' &&
+          inv.totalAmount - (inv.paidAmount || 0) > 0
+      )
+      .sort((a, b) => a.month.localeCompare(b.month));
+  }, [state.invoices, state.flats, selectedFlatId]);
 
   // Generate list of possible advance months to display
   const advanceMonthsOptions = useMemo(() => {
     if (!selectedFlatId) return [];
     
     let baseMonthStr = '';
-    if (outstandingBalances && outstandingBalances.length > 0) {
+    if (openFlatInvoices.length > 0) {
+      baseMonthStr = openFlatInvoices[openFlatInvoices.length - 1].month;
+    } else if (outstandingBalances && outstandingBalances.length > 0) {
       baseMonthStr = outstandingBalances[outstandingBalances.length - 1].month;
     } else {
       baseMonthStr = billingMonth || paymentDate.substring(0, 7);
@@ -86,6 +106,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
     
     const options = [];
     const ABBRS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const flat = state.flats.find(f => f.id === selectedFlatId);
     
     for (let i = 1; i <= 6; i++) {
       let nextMonth = month + i;
@@ -96,57 +117,34 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
       }
       
       const monthStr = `${nextYear}-${nextMonth.toString().padStart(2, '0')}`;
-      const flat = state.flats.find(f => f.id === selectedFlatId);
-      const amountVal = flat ? calculateMaintenanceForMonth(flat, nextYear, nextMonth) : MAINTENANCE_AMOUNT;
+      const maintVal = flat ? calculateMaintenanceForMonth(flat, nextYear, nextMonth) : MAINTENANCE_AMOUNT;
+      const parkVal = flat ? calculateParking2WForMonth(flat, nextYear, nextMonth, billingSettings) : 0;
+      const amountVal = maintVal + parkVal;
       
       options.push({
         month: monthStr,
         label: `${ABBRS[nextMonth - 1]} ${nextYear}`,
-        amount: amountVal
+        amount: amountVal,
+        maint: maintVal,
+        parking: parkVal
       });
     }
     return options;
-  }, [selectedFlatId, outstandingBalances, billingMonth, paymentDate, state.flats]);
+  }, [selectedFlatId, outstandingBalances, openFlatInvoices, billingMonth, paymentDate, state.flats, billingSettings]);
 
   const computePeriodRemarks = (
     selectedIndices: number[],
+    selectedInvIds: string[],
     advanceMonths: string[],
     balances: any[],
+    invoicesList: Invoice[],
     fallbackDate: string,
     targetBillingMonth?: string
   ) => {
     const monthItems: { year: string; monthIdx: number; monthName: string }[] = [];
     const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-    // 1. Selected outstanding months
-    selectedIndices.forEach(idx => {
-      if (balances && balances[idx]) {
-        const parts = balances[idx].month.split('-');
-        if (parts.length === 2) {
-          const yr = parts[0];
-          const mIdx = parseInt(parts[1], 10) - 1;
-          if (mIdx >= 0 && mIdx < 12) {
-            monthItems.push({ year: yr, monthIdx: mIdx, monthName: monthNames[mIdx] });
-          }
-        }
-      }
-    });
-
-    // 2. Base current / billing month if NO outstanding months selected
-    if (selectedIndices.length === 0) {
-      const monthStr = targetBillingMonth || fallbackDate.substring(0, 7);
-      const parts = monthStr.split('-');
-      if (parts.length >= 2) {
-        const yr = parts[0];
-        const mIdx = parseInt(parts[1], 10) - 1;
-        if (mIdx >= 0 && mIdx < 12) {
-          monthItems.push({ year: yr, monthIdx: mIdx, monthName: monthNames[mIdx] });
-        }
-      }
-    }
-
-    // 3. Selected advance months
-    advanceMonths.forEach(mStr => {
+    const pushMonthStr = (mStr: string) => {
       const parts = mStr.split('-');
       if (parts.length === 2) {
         const yr = parts[0];
@@ -155,13 +153,30 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
           monthItems.push({ year: yr, monthIdx: mIdx, monthName: monthNames[mIdx] });
         }
       }
+    };
+
+    // 1. Selected pre-2027 outstanding months
+    selectedIndices.forEach((idx) => {
+      if (balances && balances[idx]) pushMonthStr(balances[idx].month);
     });
 
-    if (monthItems.length === 0) {
-      return '';
+    // 2. Selected 2027+ open invoices
+    selectedInvIds.forEach((invId) => {
+      const inv = invoicesList.find((i) => i.id === invId);
+      if (inv) pushMonthStr(inv.month);
+    });
+
+    // 3. Base current / billing month if NO pre-2027 arrears or open invoices selected
+    if (selectedIndices.length === 0 && selectedInvIds.length === 0) {
+      const monthStr = targetBillingMonth || fallbackDate.substring(0, 7);
+      pushMonthStr(monthStr);
     }
 
-    // Deduplicate month items
+    // 4. Selected advance months
+    advanceMonths.forEach((mStr) => pushMonthStr(mStr));
+
+    if (monthItems.length === 0) return '';
+
     const seen = new Set<string>();
     const uniqueItems: { year: string; monthIdx: number; monthName: string }[] = [];
     for (const item of monthItems) {
@@ -188,50 +203,52 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
   };
 
   const recalculatePaymentDetails = (
-    newSelected: number[], 
-    newAdvance: string[], 
-    targetBillingMonth?: string, 
+    newSelected: number[],
+    newSelectedInvIds: string[],
+    newAdvance: string[],
+    targetBillingMonth?: string,
     targetDate?: string
   ) => {
     setSelectedMonths(newSelected);
+    setSelectedInvoiceIds(newSelectedInvIds);
     setSelectedAdvanceMonths(newAdvance);
 
     const activeDate = targetDate || paymentDate;
     const activeMonth = targetBillingMonth || billingMonth || activeDate.substring(0, 7);
 
-    // Calculate sum of outstanding months
     const outstandingSum = newSelected.reduce((sum, idx) => sum + (outstandingBalances[idx]?.amount || 0), 0);
-    
-    // Base month sum if no outstanding months selected
+
+    const selectedInvsSum = newSelectedInvIds.reduce((sum, invId) => {
+      const inv = openFlatInvoices.find((i) => i.id === invId);
+      return sum + (inv ? Math.max(0, inv.totalAmount - (inv.paidAmount || 0)) : 0);
+    }, 0);
+
     let baseSum = 0;
-    if (newSelected.length === 0) {
+    if (newSelected.length === 0 && newSelectedInvIds.length === 0) {
       const flat = state.flats.find(f => f.id === selectedFlatId);
       if (flat && activeMonth) {
         const parts = activeMonth.split('-');
         const targetYear = parseInt(parts[0], 10);
         const targetMonth = parseInt(parts[1], 10);
-        baseSum = calculateMaintenanceForMonth(flat, targetYear, targetMonth);
+        baseSum = calculateTotalDueForMonth(flat, targetYear, targetMonth, billingSettings);
       } else {
         baseSum = MAINTENANCE_AMOUNT;
       }
     }
 
-    // Calculate sum of advance months
     const advanceSum = newAdvance.reduce((sum, monthStr) => {
       const opt = advanceMonthsOptions.find(o => o.month === monthStr);
       if (opt) return sum + opt.amount;
       const flat = state.flats.find(f => f.id === selectedFlatId);
       const parts = monthStr.split('-');
       if (parts.length === 2 && flat) {
-        return sum + calculateMaintenanceForMonth(flat, parseInt(parts[0], 10), parseInt(parts[1], 10));
+        return sum + calculateTotalDueForMonth(flat, parseInt(parts[0], 10), parseInt(parts[1], 10), billingSettings);
       }
       return sum + MAINTENANCE_AMOUNT;
     }, 0);
 
-    const totalSum = outstandingSum + baseSum + advanceSum;
-    setAmount(totalSum);
-
-    setRemarks(computePeriodRemarks(newSelected, newAdvance, outstandingBalances, activeDate, activeMonth));
+    setAmount(outstandingSum + selectedInvsSum + baseSum + advanceSum);
+    setRemarks(computePeriodRemarks(newSelected, newSelectedInvIds, newAdvance, outstandingBalances, openFlatInvoices, activeDate, activeMonth));
   };
 
   // Handle Date Change: automatically sync billingMonth and remarks when date changes
@@ -242,13 +259,12 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
     const newMonth = newDate.substring(0, 7); // YYYY-MM
     setBillingMonth(newMonth);
 
-    // If user hasn't selected specific multiple outstanding months, auto sync amount and remarks
-    if (selectedMonths.length === 0 && !editingTx) {
+    if (selectedMonths.length === 0 && selectedInvoiceIds.length === 0 && !editingTx) {
       const flat = state.flats.find(f => f.id === selectedFlatId);
       const parts = newMonth.split('-');
       const yr = parseInt(parts[0], 10);
       const mo = parseInt(parts[1], 10);
-      const rate = flat ? calculateMaintenanceForMonth(flat, yr, mo) : MAINTENANCE_AMOUNT;
+      const rate = flat ? calculateTotalDueForMonth(flat, yr, mo, billingSettings) : MAINTENANCE_AMOUNT;
 
       const advanceSum = selectedAdvanceMonths.reduce((sum, mStr) => {
         const opt = advanceMonthsOptions.find(o => o.month === mStr);
@@ -256,7 +272,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
       }, 0);
 
       setAmount(rate + advanceSum);
-      setRemarks(computePeriodRemarks([], selectedAdvanceMonths, outstandingBalances, newDate, newMonth));
+      setRemarks(computePeriodRemarks([], [], selectedAdvanceMonths, outstandingBalances, openFlatInvoices, newDate, newMonth));
     }
   };
 
@@ -275,7 +291,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
     }
   }, [initialTransactionToEdit]);
 
-  // Auto-update amount and period remarks when selected flat or date changes (only if it's a new payment)
+  // Auto-update amount and period remarks when selected flat changes
   useEffect(() => {
     if (selectedFlatId) {
         fetch(`/api/outstanding-balances/${selectedFlatId}`)
@@ -286,12 +302,24 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
                 if (!editingTx) {
                     if (sorted.length > 0) {
                         setSelectedMonths([0]);
+                        setSelectedInvoiceIds([]);
                         setSelectedAdvanceMonths([]);
                         setBillingMonth(sorted[0].month);
                         setAmount(sorted[0].amount);
-                        setRemarks(computePeriodRemarks([0], [], sorted, paymentDate, sorted[0].month));
+                        setRemarks(computePeriodRemarks([0], [], [], sorted, openFlatInvoices, paymentDate, sorted[0].month));
+                    } else if (openFlatInvoices.length > 0) {
+                        // Select all open/partial 2027+ invoices (e.g. Jan ₹100 + Feb ₹100 + Mar ₹2,600 = ₹2,800)
+                        const allInvIds = openFlatInvoices.map((inv) => inv.id);
+                        const sumInvs = openFlatInvoices.reduce((s, inv) => s + Math.max(0, inv.totalAmount - (inv.paidAmount || 0)), 0);
+                        setSelectedMonths([]);
+                        setSelectedInvoiceIds(allInvIds);
+                        setSelectedAdvanceMonths([]);
+                        setBillingMonth(openFlatInvoices[openFlatInvoices.length - 1].month);
+                        setAmount(sumInvs);
+                        setRemarks(computePeriodRemarks([], allInvIds, [], sorted, openFlatInvoices, paymentDate, openFlatInvoices[0].month));
                     } else {
                         setSelectedMonths([]);
+                        setSelectedInvoiceIds([]);
                         setSelectedAdvanceMonths([]);
                         const curMonth = billingMonth || paymentDate.substring(0, 7);
                         setBillingMonth(curMonth);
@@ -299,11 +327,11 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
                         if (flat && curMonth) {
                             const targetYear = parseInt(curMonth.split('-')[0], 10);
                             const targetMonth = parseInt(curMonth.split('-')[1], 10);
-                            setAmount(calculateMaintenanceForMonth(flat, targetYear, targetMonth));
+                            setAmount(calculateTotalDueForMonth(flat, targetYear, targetMonth, billingSettings));
                         } else {
                             setAmount(MAINTENANCE_AMOUNT);
                         }
-                        setRemarks(computePeriodRemarks([], [], [], paymentDate, curMonth));
+                        setRemarks(computePeriodRemarks([], [], [], [], [], paymentDate, curMonth));
                     }
                 }
             })
@@ -312,73 +340,6 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
             });
     }
   }, [selectedFlatId, editingTx]);
-
-  useEffect(() => {
-    if (selectedFlatId && !editingTx && billingMonth && (!outstandingBalances || outstandingBalances.length === 0)) {
-      const flat = state.flats.find(f => f.id === selectedFlatId);
-      if (flat) {
-         const targetYear = parseInt(billingMonth.split('-')[0], 10);
-         const targetMonth = parseInt(billingMonth.split('-')[1], 10);
-         setAmount(calculateMaintenanceForMonth(flat, targetYear, targetMonth));
-      }
-    }
-  }, [selectedFlatId, billingMonth, state.flats, editingTx, outstandingBalances]);
-
-  // Synchronize checkboxes when the user types an amount manually or selects flat
-  useEffect(() => {
-    if (selectedFlatId && !editingTx) {
-      const flat = state.flats.find(f => f.id === selectedFlatId);
-      const activeMonth = billingMonth || paymentDate.substring(0, 7);
-      const monthlyRate = flat && activeMonth ? calculateMaintenanceForMonth(flat, parseInt(activeMonth.split('-')[0], 10), parseInt(activeMonth.split('-')[1], 10)) : MAINTENANCE_AMOUNT;
-      
-      let remaining = amount;
-      const newSelected: number[] = [];
-      const newAdvance: string[] = [];
-
-      // 1. Fill outstanding months greedily
-      if (outstandingBalances && outstandingBalances.length > 0) {
-        for (let i = 0; i < outstandingBalances.length; i++) {
-          const itemAmt = outstandingBalances[i].amount;
-          if (remaining >= itemAmt) {
-            newSelected.push(i);
-            remaining -= itemAmt;
-          } else {
-            break;
-          }
-        }
-      }
-
-      // 2. If remaining > 0, check base month or advance months
-      if (remaining > 0) {
-        if (newSelected.length === 0) {
-          if (remaining >= monthlyRate) {
-            remaining -= monthlyRate;
-          }
-        }
-
-        // 3. Subtract advance months
-        if (remaining > 0 && advanceMonthsOptions.length > 0) {
-          for (let opt of advanceMonthsOptions) {
-            if (remaining >= opt.amount) {
-              newAdvance.push(opt.month);
-              remaining -= opt.amount;
-            } else {
-              break;
-            }
-          }
-        }
-      }
-
-      const isSelectedSame = selectedMonths.length === newSelected.length && selectedMonths.every((val, index) => val === newSelected[index]);
-      const isAdvanceSame = selectedAdvanceMonths.length === newAdvance.length && selectedAdvanceMonths.every((val, index) => val === newAdvance[index]);
-
-      if (!isSelectedSame || !isAdvanceSame) {
-        setSelectedMonths(newSelected);
-        setSelectedAdvanceMonths(newAdvance);
-        setRemarks(computePeriodRemarks(newSelected, newAdvance, outstandingBalances, paymentDate, activeMonth));
-      }
-    }
-  }, [amount, outstandingBalances, editingTx, selectedFlatId, paymentDate, billingMonth, state.flats, advanceMonthsOptions]);
 
   // --- Search Logic ---
   const filteredFlats = useMemo(() => {
@@ -505,15 +466,155 @@ const intendedMonth = useMemo(() => {
   // Check if selected flat has already paid for the selected month
   const isPaidForMonth = useMemo(() => {
       if (!selectedFlatId || editingTx) return false;
+      if (selectedInvoiceIds.length > 0 || selectedMonths.length > 0) return false;
       const flatTxs = state.transactions.filter(t => t.flatId === selectedFlatId);
       return getTransactionsForMonth(flatTxs, intendedMonth).length > 0;
-  }, [selectedFlatId, intendedMonth, state.transactions, editingTx]);
+  }, [selectedFlatId, intendedMonth, state.transactions, editingTx, selectedInvoiceIds.length, selectedMonths.length]);
+
+  const computeBreakupAndAllocations = (paidAmountInput: number) => {
+    const flatObj = state.flats.find((f) => f.id === selectedFlatId);
+    let maintSum = 0;
+    let parkSum = 0;
+    let arrearsSum = 0;
+    const lines: string[] = [];
+    const invoiceAllocations: InvoiceAllocationItem[] = [];
+    const invNumbers: string[] = [];
+    let remainingPool = Math.max(0, Number(paidAmountInput) || 0);
+
+    // 1. Pre-2027 Outstanding balances checked
+    selectedMonths.forEach((idx) => {
+      const ob = outstandingBalances[idx];
+      if (!ob) return;
+      const val = Math.min(remainingPool, Number(ob.amount) || 0);
+      if (val > 0) {
+        remainingPool -= val;
+        arrearsSum += val;
+        maintSum += val;
+        lines.push(`${formatMonthLabel(ob.month, { month: 'short' })} Arrears: Rs. ${val}`);
+      }
+    });
+
+    // 2. Checked 2027+ Open Invoices (oldest first)
+    const chosenInvoices = openFlatInvoices
+      .filter((inv) => selectedInvoiceIds.includes(inv.id))
+      .sort((a, b) => a.month.localeCompare(b.month));
+
+    chosenInvoices.forEach((inv) => {
+      const invRemainingDue = Math.max(0, (inv.totalAmount || 0) - (inv.paidAmount || 0));
+      if (invRemainingDue <= 0 || remainingPool <= 0) return;
+
+      const alloc = Math.min(remainingPool, invRemainingDue);
+      remainingPool -= alloc;
+      invoiceAllocations.push({ invoiceId: inv.id, amountAllocated: alloc });
+      invNumbers.push(inv.invoiceNo);
+
+      const alreadyPaid = Number(inv.paidAmount) || 0;
+      const alreadyPaidMaint = Math.min(inv.maintenanceAmount || 0, alreadyPaid);
+      const unpaidMaint = Math.max(0, (inv.maintenanceAmount || 0) - alreadyPaidMaint);
+      const alreadyPaidPark = Math.max(0, alreadyPaid - (inv.maintenanceAmount || 0));
+      const unpaidPark = Math.max(0, (inv.parking2WAmount || 0) - alreadyPaidPark);
+
+      const allocMaint = Math.min(alloc, unpaidMaint);
+      const allocPark = Math.min(Math.max(0, alloc - allocMaint), unpaidPark);
+      const extraMaint = Math.max(0, alloc - allocMaint - allocPark);
+
+      maintSum += allocMaint + extraMaint;
+      parkSum += allocPark;
+
+      const mLbl = formatMonthLabel(inv.month, { month: 'short' });
+      const parts: string[] = [];
+      if (allocMaint + extraMaint > 0) parts.push(`Maint Rs. ${allocMaint + extraMaint}`);
+      if (allocPark > 0) parts.push(`2W Park Rs. ${allocPark}`);
+      lines.push(`${mLbl} [${inv.invoiceNo}]: ${parts.join(' + ')}`);
+    });
+
+    // 3. Base billing month (only if neither pre-2027 arrears nor 2027+ invoices were checked)
+    if (selectedMonths.length === 0 && chosenInvoices.length === 0 && flatObj) {
+      const targetMonthStr = billingMonth || paymentDate.substring(0, 7);
+      const [yrStr, moStr] = targetMonthStr.split('-');
+      const yr = parseInt(yrStr, 10);
+      const mo = parseInt(moStr, 10);
+      const expectedMaint = calculateMaintenanceForMonth(flatObj, yr, mo);
+      const expectedPark = calculateParking2WForMonth(flatObj, yr, mo, billingSettings);
+      const allocMaint = Math.min(remainingPool, expectedMaint);
+      const allocPark = Math.min(Math.max(0, remainingPool - allocMaint), expectedPark);
+      const leftover = Math.max(0, remainingPool - allocMaint - allocPark);
+
+      maintSum += allocMaint;
+      parkSum += allocPark;
+      remainingPool = leftover;
+
+      const mLbl = formatMonthLabel(targetMonthStr, { month: 'short' });
+      if (allocPark > 0) {
+        lines.push(`${mLbl}: Maint Rs. ${allocMaint} + 2W Park Rs. ${allocPark}`);
+      } else if (allocMaint > 0) {
+        lines.push(`${mLbl}: Maint Rs. ${allocMaint}`);
+      }
+    }
+
+    // 4. Advance months checked
+    selectedAdvanceMonths.forEach((mStr) => {
+      if (remainingPool <= 0) return;
+      const opt = advanceMonthsOptions.find((o) => o.month === mStr);
+      const advMaintDue = opt ? opt.maint : MAINTENANCE_AMOUNT;
+      const advParkDue = opt ? opt.parking : 0;
+      const allocMaint = Math.min(remainingPool, advMaintDue);
+      const allocPark = Math.min(Math.max(0, remainingPool - allocMaint), advParkDue);
+      remainingPool = Math.max(0, remainingPool - allocMaint - allocPark);
+
+      maintSum += allocMaint;
+      parkSum += allocPark;
+
+      const mLbl = opt ? opt.label : formatMonthLabel(mStr, { month: 'short' });
+      if (allocPark > 0) {
+        lines.push(`${mLbl} (Adv): Maint Rs. ${allocMaint} + 2W Park Rs. ${allocPark}`);
+      } else if (allocMaint > 0) {
+        lines.push(`${mLbl} (Adv): Maint Rs. ${allocMaint}`);
+      }
+    });
+
+    // Any excess entered manually stays in maintenance
+    if (remainingPool > 0) {
+      maintSum += remainingPool;
+      if (lines.length === 0) {
+        lines.push(`Payment: Rs. ${paidAmountInput}`);
+      }
+    }
+
+    return {
+      maintenanceAmount: Math.round(maintSum),
+      parkingAmount: Math.round(parkSum),
+      arrearsAmount: Math.round(arrearsSum),
+      invoiceIds: invNumbers.join(', '),
+      breakdownText: lines.join('\n'),
+      invoiceAllocations,
+    };
+  };
+
+  const liveBreakup = useMemo(() => {
+    if (!selectedFlatId || editingTx) return null;
+    return computeBreakupAndAllocations(amount);
+  }, [
+    selectedFlatId,
+    editingTx,
+    amount,
+    selectedMonths,
+    selectedInvoiceIds,
+    selectedAdvanceMonths,
+    outstandingBalances,
+    openFlatInvoices,
+    billingMonth,
+    paymentDate,
+    billingSettings,
+    advanceMonthsOptions,
+  ]);
 
   const handleSelectFlat = (flatId: string) => {
     const flat = state.flats.find(f => f.id === flatId);
     if (flat) {
       setSelectedFlatId(flatId);
       setSelectedMonths([]); // Reset selection
+      setSelectedInvoiceIds([]); // Reset invoice selection
       setSelectedAdvanceMonths([]); // Reset advance selection
       setAmount(MAINTENANCE_AMOUNT); // Reset amount
       // Only overwrite names if we aren't mid-edit or if we explicitly changed flat
@@ -538,6 +639,7 @@ const intendedMonth = useMemo(() => {
   const executePayment = async () => {
     if (!selectedFlatId) return;
     const cleanMobile = sanitizeMobile(mobile);
+    const breakup = computeBreakupAndAllocations(amount);
 
     try {
       const { newState, transaction } = processPayment(
@@ -549,7 +651,14 @@ const intendedMonth = useMemo(() => {
         paymentDate,
         paymentMode,
         manualReceiptNo ? parseInt(manualReceiptNo, 10) : undefined,
-        remarks || undefined
+        remarks || undefined,
+        {
+          maintenanceAmount: breakup.maintenanceAmount,
+          parkingAmount: breakup.parkingAmount,
+          invoiceIds: breakup.invoiceIds || undefined,
+          breakdownText: breakup.breakdownText || undefined,
+          invoiceAllocations: breakup.invoiceAllocations,
+        }
       );
       
       setGeneratedReceipt({
@@ -562,14 +671,28 @@ const intendedMonth = useMemo(() => {
         paymentMode: transaction.paymentMode || 'CASH',
         isDuplicate: false,
         remarks: transaction.remarks,
-        rawDate: transaction.date
+        rawDate: transaction.date,
+        invoiceIds: transaction.invoiceIds,
+        breakdownText: transaction.breakdownText,
       });
       
-      refreshState(newState);
+      const idsToDelete = selectedMonths.length > 0
+        ? selectedMonths.map(idx => outstandingBalances[idx]?.id).filter(Boolean)
+        : [];
+
+      const syncedState = idsToDelete.length > 0
+        ? {
+            ...newState,
+            outstandingBalances: (newState.outstandingBalances || []).filter(
+              (ob: any) => !idsToDelete.includes(ob.id)
+            ),
+          }
+        : newState;
+
+      refreshState(syncedState);
       setStep(3);
 
-      if (selectedMonths.length > 0) {
-        const idsToDelete = selectedMonths.map(idx => outstandingBalances[idx].id);
+      if (idsToDelete.length > 0) {
         fetch('/api/delete-outstanding', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -577,7 +700,7 @@ const intendedMonth = useMemo(() => {
         }).catch(err => console.error("Failed to delete paid outstanding months:", err));
       }
 
-      saveData(newState).catch(err => console.error("Error saving payment:", err));
+      saveData(syncedState).catch(err => console.error("Error saving payment:", err));
     } catch (error) {
       alert("Error processing payment");
     }
@@ -605,7 +728,9 @@ const intendedMonth = useMemo(() => {
       paymentMode: tx.paymentMode || 'CASH',
       isDuplicate: true,
       remarks: tx.remarks,
-      rawDate: tx.date
+      rawDate: tx.date,
+      invoiceIds: tx.invoiceIds,
+      breakdownText: tx.breakdownText,
     });
     setStep(3);
   };
@@ -640,7 +765,9 @@ const intendedMonth = useMemo(() => {
         paymentMode,
         isDuplicate: true,
         remarks: remarks || undefined,
-        rawDate: paymentDate
+        rawDate: paymentDate,
+        invoiceIds: editingTx.invoiceIds,
+        breakdownText: editingTx.breakdownText,
       });
       setStep(3);
       setEditingTx(null);
@@ -678,10 +805,14 @@ const intendedMonth = useMemo(() => {
     
     let dateVal = getTodayDateString();
     if (tx.date) {
-        try {
-            dateVal = new Date(tx.date).toISOString().split('T')[0];
-        } catch (e) {
-            console.error("Invalid date in transaction", tx.date);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(tx.date.trim())) {
+            dateVal = tx.date.trim();
+        } else {
+            try {
+                dateVal = new Date(tx.date).toISOString().split('T')[0];
+            } catch (e) {
+                console.error("Invalid date in transaction", tx.date);
+            }
         }
     }
     setPaymentDate(dateVal);
@@ -795,6 +926,7 @@ const intendedMonth = useMemo(() => {
     setSearchTerm('');
     setSelectedFlatId(null);
     setSelectedMonths([]); // Reset selection
+    setSelectedInvoiceIds([]); // Reset invoice selection
     setSelectedAdvanceMonths([]); // Reset advance selection
     setOwnerName('');
     setMobile('');
@@ -826,6 +958,16 @@ const intendedMonth = useMemo(() => {
     }
   };
 
+  const handleDownloadReceiptPdf = () => {
+    if (!generatedReceipt) return;
+    try {
+      exportReceiptPDF(generatedReceipt);
+    } catch (e) {
+      console.error('Receipt PDF export failed:', e);
+      alert('Failed to generate Receipt PDF.');
+    }
+  };
+
   const handleShareImage = async () => {
     if (!generatedReceipt) return;
     const btn = document.getElementById('share-img-btn');
@@ -844,7 +986,9 @@ const intendedMonth = useMemo(() => {
           generatedReceipt.flat,
           generatedReceipt.amount,
           generatedReceipt.date,
-          generatedReceipt.remarks
+          generatedReceipt.remarks,
+          generatedReceipt.breakdownText,
+          generatedReceipt.invoiceIds
         );
         
         setTimeout(() => {
@@ -964,12 +1108,17 @@ const intendedMonth = useMemo(() => {
                 <p>No transactions found.</p>
               </div>
             ) : (
-              filteredHistory.map(tx => (
-                <div key={`${tx.receiptNo}-${tx.date}-${tx.timestamp || tx.amount}`} className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm transition-colors">
+              filteredHistory.map((tx, idx) => (
+                <div key={tx.id || `${tx.receiptNo}-${tx.flatId}-${tx.date}-${idx}`} className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm transition-colors">
                   <div className="flex justify-between items-start mb-2">
-                    <div>
+                    <div className="flex items-center flex-wrap gap-1.5">
                       <span className="font-bold text-lg text-slate-800 dark:text-white">{tx.flatNumber}</span>
-                      <span className="ml-2 text-xs bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded text-slate-500 dark:text-slate-400">#{tx.receiptNo}</span>
+                      <span className="text-xs bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded text-slate-500 dark:text-slate-400">#{tx.receiptNo}</span>
+                      {tx.invoiceIds && (
+                        <span className="text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800/50">
+                          {tx.invoiceIds}
+                        </span>
+                      )}
                     </div>
                     <span className="font-bold text-green-600 dark:text-green-400">{formatCurrency(tx.amount)}</span>
                   </div>
@@ -978,6 +1127,11 @@ const intendedMonth = useMemo(() => {
                     <p>{tx.ownerName}</p>
                     <p className="text-xs">{formatDate(tx.date)}</p>
                     {tx.remarks && <p className="text-xs italic">Remarks: {tx.remarks}</p>}
+                    {tx.breakdownText && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-pre-line bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
+                        {tx.breakdownText}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex space-x-3 pt-3 border-t border-slate-100 dark:border-slate-800">
@@ -1020,7 +1174,10 @@ const intendedMonth = useMemo(() => {
     const flatObj = state.flats.find(f => f.id === selectedFlatId);
     const flatNum = flatObj?.flatNumber || 'N/A';
     const isRented = !!flatObj?.isRented;
-    const activeRate = flatObj ? calculateMaintenanceForMonth(flatObj, parseInt((billingMonth || paymentDate).split('-')[0], 10), parseInt((billingMonth || paymentDate).split('-')[1], 10)) : MAINTENANCE_AMOUNT;
+    const activeYear = parseInt((billingMonth || paymentDate).split('-')[0], 10);
+    const activeMon = parseInt((billingMonth || paymentDate).split('-')[1], 10);
+    const activeRate = flatObj ? calculateMaintenanceForMonth(flatObj, activeYear, activeMon) : MAINTENANCE_AMOUNT;
+    const activeParking = flatObj ? calculateParking2WForMonth(flatObj, activeYear, activeMon, billingSettings) : 0;
 
     // Helper for displaying human-readable formatted date
     const formattedDisplayDate = paymentDate ? new Date(paymentDate + 'T00:00:00').toLocaleDateString('en-IN', {
@@ -1060,7 +1217,7 @@ const intendedMonth = useMemo(() => {
             <div className="mb-2 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800/60 flex items-center gap-2">
               <AlertCircle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
               <p className="text-[11px] text-amber-800 dark:text-amber-200 font-semibold leading-tight">
-                Payment already recorded for {new Date(intendedMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}.
+                Payment already recorded for {formatMonthLabel(intendedMonth, { month: 'long' })}.
               </p>
             </div>
           )}
@@ -1075,6 +1232,11 @@ const intendedMonth = useMemo(() => {
               <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 ₹{activeRate.toLocaleString('en-IN')}/mo
               </span>
+              {activeParking > 0 && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50">
+                  + ₹{activeParking} 2W Parking{flatObj?.parking2WStickerNo ? ` (#${flatObj.parking2WStickerNo})` : ''}
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -1164,7 +1326,7 @@ const intendedMonth = useMemo(() => {
                             } else {
                               newSelected = selectedMonths.filter(i => i !== index);
                             }
-                            recalculatePaymentDetails(newSelected, selectedAdvanceMonths);
+                            recalculatePaymentDetails(newSelected, selectedInvoiceIds, selectedAdvanceMonths);
                           }}
                           className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 border-slate-300 rounded shrink-0"
                         />
@@ -1173,6 +1335,88 @@ const intendedMonth = useMemo(() => {
                         </span>
                       </label>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Open 2027+ Monthly Invoices */}
+              {!editingTx && openFlatInvoices.length > 0 && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
+                      Open Monthly Invoices ({openFlatInvoices.length})
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allSelected = selectedInvoiceIds.length === openFlatInvoices.length;
+                        const nextInvIds = allSelected ? [] : openFlatInvoices.map((i) => i.id);
+                        recalculatePaymentDetails(selectedMonths, nextInvIds, selectedAdvanceMonths);
+                      }}
+                      className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      {selectedInvoiceIds.length === openFlatInvoices.length ? 'Clear' : 'Select All'}
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {openFlatInvoices.map((inv) => {
+                      const remainingDue = Math.max(0, inv.totalAmount - (inv.paidAmount || 0));
+                      const isChecked = selectedInvoiceIds.includes(inv.id);
+                      const isPartial = inv.status === 'PARTIAL' && (inv.paidAmount || 0) > 0;
+                      const detailLabel = isPartial
+                        ? `Paid ₹${inv.paidAmount} • Due ₹${remainingDue}${inv.parking2WAmount > 0 ? ' (incl. 2W)' : ''}`
+                        : `Maint ₹${inv.maintenanceAmount}${inv.parking2WAmount > 0 ? ` + 2W ₹${inv.parking2WAmount}` : ''}`;
+
+                      return (
+                        <label
+                          key={inv.id}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition-colors ${
+                            isChecked
+                              ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-300 dark:border-indigo-700'
+                              : 'bg-slate-50/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                const nextInvIds = e.target.checked
+                                  ? [...selectedInvoiceIds, inv.id]
+                                  : selectedInvoiceIds.filter((id) => id !== inv.id);
+                                recalculatePaymentDetails(selectedMonths, nextInvIds, selectedAdvanceMonths);
+                              }}
+                              className="w-3.5 h-3.5 text-indigo-600 focus:ring-indigo-500 border-slate-300 rounded shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                                  {formatMonthLabel(inv.month, { month: 'short' })}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                  {inv.invoiceNo}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                                    isPartial
+                                      ? 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300'
+                                      : 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                                  }`}
+                                >
+                                  {inv.status}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                {detailLabel}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-xs font-black text-indigo-700 dark:text-indigo-300 shrink-0">
+                            ₹{remainingDue.toLocaleString('en-IN')}
+                          </span>
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1196,7 +1440,7 @@ const intendedMonth = useMemo(() => {
                             } else {
                               newAdvance = selectedAdvanceMonths.filter(m => m !== opt.month);
                             }
-                            recalculatePaymentDetails(selectedMonths, newAdvance);
+                            recalculatePaymentDetails(selectedMonths, selectedInvoiceIds, newAdvance);
                           }}
                           className="w-3.5 h-3.5 text-emerald-600 focus:ring-emerald-500 border-slate-300 rounded shrink-0"
                         />
@@ -1258,6 +1502,25 @@ const intendedMonth = useMemo(() => {
                 </div>
               </div>
             </div>
+
+            {liveBreakup && liveBreakup.breakdownText && (
+              <div className="bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-[11px] space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-slate-700 dark:text-slate-200">
+                  <span>Breakup:</span>
+                  <div className="flex items-center gap-3">
+                    <span>Maint: ₹{liveBreakup.maintenanceAmount.toLocaleString('en-IN')}</span>
+                    {liveBreakup.parkingAmount > 0 && (
+                      <span className="text-indigo-600 dark:text-indigo-400">
+                        2W Parking: ₹{liveBreakup.parkingAmount.toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 whitespace-pre-line leading-relaxed">
+                  {liveBreakup.breakdownText}
+                </p>
+              </div>
+            )}
 
             {/* Remarks & Manual Receipt: 2 columns on mobile */}
             <div className="grid grid-cols-12 gap-2">
@@ -1358,6 +1621,12 @@ const intendedMonth = useMemo(() => {
                       <span className="text-slate-500 font-medium">Date</span>
                       <span className="font-bold text-slate-900">{generatedReceipt.date}</span>
                   </div>
+                  {generatedReceipt.invoiceIds && (
+                    <div className="flex justify-between border-b border-dashed border-slate-200 pb-2 gap-2">
+                      <span className="text-slate-500 font-medium shrink-0">Against Invoice</span>
+                      <span className="font-bold text-slate-900 text-right leading-tight">{generatedReceipt.invoiceIds}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-b border-dashed border-slate-200 pb-2">
                       <span className="text-slate-500 font-medium">Flat No</span>
                       <span className="font-black text-lg text-slate-900">{generatedReceipt.flat}</span>
@@ -1382,6 +1651,15 @@ const intendedMonth = useMemo(() => {
                       <span className="text-slate-500 font-medium">Payment Mode</span>
                       <span className="font-bold text-slate-900">{generatedReceipt.paymentMode === 'BANK' ? 'BANK TRF' : 'CASH'}</span>
                   </div>
+
+                  {generatedReceipt.breakdownText && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+                      <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">Charges Breakup</p>
+                      <p className="text-slate-700 font-medium whitespace-pre-line leading-relaxed">
+                        {generatedReceipt.breakdownText}
+                      </p>
+                    </div>
+                  )}
 
                   <div className="flex justify-between items-center pt-6">
                       <span className="text-slate-500 font-medium">Status</span>
@@ -1423,6 +1701,15 @@ const intendedMonth = useMemo(() => {
           <span>Download Receipt (PNG)</span>
         </button>
 
+        <button
+          id="download-receipt-pdf-btn"
+          onClick={handleDownloadReceiptPdf}
+          className="w-full flex items-center justify-center space-x-2 bg-indigo-600 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-indigo-200 dark:shadow-none hover:bg-indigo-700 active:scale-95 transition-all"
+        >
+          <FileText size={20} />
+          <span>Download Receipt (PDF)</span>
+        </button>
+
         {generatedReceipt.mobile ? (
             <a
             href={generateWhatsAppLink(
@@ -1432,7 +1719,9 @@ const intendedMonth = useMemo(() => {
                 generatedReceipt.flat,
                 generatedReceipt.amount,
                 generatedReceipt.date,
-                generatedReceipt.remarks
+                generatedReceipt.remarks,
+                generatedReceipt.breakdownText,
+                generatedReceipt.invoiceIds
             )}
             target="_blank"
             rel="noreferrer"
@@ -1508,7 +1797,7 @@ const intendedMonth = useMemo(() => {
             <div className="space-y-2.5">
               {filteredFlats.length === 0 ? (
                 <div className="text-center text-slate-400 dark:text-slate-500 mt-10">
-                  {searchTerm ? <p>No matching unpaid units found.</p> : <p>Search for a unit to begin.</p>}
+                  {searchTerm ? <p>No matching units found.</p> : <p>Search for a unit to begin.</p>}
                 </div>
               ) : (
                 filteredFlats.map(flat => (
@@ -1527,7 +1816,7 @@ const intendedMonth = useMemo(() => {
                           ? 'bg-blue-600 text-white' 
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                       }`}>
-                        {flat.flatNumber.split('-')[1]}
+                        {flat.flatNumber.split('-')[1] || flat.flatNumber}
                       </div>
                       <div className="min-w-0">
                         <span className="text-lg font-bold text-slate-800 dark:text-white block leading-tight">{flat.flatNumber}</span>

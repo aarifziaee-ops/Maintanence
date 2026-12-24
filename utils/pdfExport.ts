@@ -1,5 +1,6 @@
 import jsPDF from 'jspdf';
 import autoTable, { CellHookData, UserOptions } from 'jspdf-autotable';
+import { amountToWords, parseLocalDate } from './helpers';
 
 export interface PdfSummaryItem {
   label: string;
@@ -24,6 +25,7 @@ export interface PdfDocumentOptions {
   title: string;
   subtitle?: string;
   orientation?: 'portrait' | 'landscape';
+  infoGrid?: PdfSummaryItem[];
   summary?: PdfSummaryItem[];
   sections: PdfTableSection[];
   callout?: { label: string; value: string };
@@ -39,7 +41,7 @@ export const formatPdfCurrency = (amount: number): string => {
 
 export const formatPdfDate = (dateStr: string): string => {
   if (!dateStr) return '-';
-  const d = new Date(dateStr);
+  const d = parseLocalDate(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   return new Intl.DateTimeFormat('en-IN', {
     day: '2-digit',
@@ -50,7 +52,7 @@ export const formatPdfDate = (dateStr: string): string => {
 
 export const formatPdfShortDate = (dateStr: string): string => {
   if (!dateStr) return '-';
-  const d = new Date(dateStr);
+  const d = parseLocalDate(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   const dd = String(d.getDate()).padStart(2, '0');
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -101,6 +103,40 @@ export const exportVectorPDF = (options: PdfDocumentOptions): void => {
   doc.setLineWidth(0.4);
   doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
   cursorY += 5;
+
+  // --- OPTIONAL DETAILS GRID (e.g. Flat Statement Profile) ---
+  if (options.infoGrid && options.infoGrid.length > 0) {
+    const cols = 2;
+    const rowsCount = Math.ceil(options.infoGrid.length / cols);
+    const cellW = contentWidth / cols;
+    const rowH = 11.5;
+    const boxTotalH = rowsCount * rowH + 2;
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.rect(marginX, cursorY, contentWidth, boxTotalH, 'FD');
+
+    options.infoGrid.forEach((item, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const x = marginX + c * cellW + 3.5;
+      const y = cursorY + 4.5 + r * rowH;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(100, 116, 139);
+      doc.text(item.label.toUpperCase(), x, y);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(15, 23, 42);
+      const truncated = doc.splitTextToSize(item.value || '-', cellW - 7)[0] || '-';
+      doc.text(truncated, x, y + 4.2);
+    });
+
+    cursorY += boxTotalH + 4;
+  }
 
   // --- SUMMARY KPI BOXES ---
   if (options.summary && options.summary.length > 0) {
@@ -281,4 +317,314 @@ export const exportVectorPDF = (options: PdfDocumentOptions): void => {
   }
 
   doc.save(options.filename);
+};
+
+export interface ReceiptPdfInput {
+  receiptNo: number;
+  date: string;
+  amount: number;
+  name: string;
+  flat: string;
+  mobile?: string;
+  paymentMode: 'CASH' | 'BANK';
+  isDuplicate?: boolean;
+  remarks?: string;
+  invoiceIds?: string;
+  breakdownText?: string;
+}
+
+export const exportReceiptPDF = (data: ReceiptPdfInput): void => {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a5',
+    compress: true,
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 12;
+  const contentWidth = pageWidth - marginX * 2;
+  let y = 14;
+
+  // Top blue accent bar
+  doc.setFillColor(37, 99, 235);
+  doc.rect(0, 0, pageWidth, 4, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text('CONTINENTAL HEIGHTS B WING', pageWidth / 2, y, { align: 'center' });
+
+  y += 5;
+  doc.setFontSize(9);
+  doc.setTextColor(100, 116, 139);
+  doc.text('OFFICIAL MAINTENANCE & PARKING RECEIPT', pageWidth / 2, y, { align: 'center' });
+
+  if (data.isDuplicate) {
+    y += 4;
+    doc.setFontSize(8);
+    doc.setTextColor(180, 83, 9);
+    doc.text('[ DUPLICATE COPY ]', pageWidth / 2, y, { align: 'center' });
+  }
+
+  y += 4;
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.4);
+  doc.line(marginX, y, pageWidth - marginX, y);
+  y += 6;
+
+  // Amount highlight box
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(marginX, y, contentWidth, 24, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('AMOUNT RECEIVED', pageWidth / 2, y + 6, { align: 'center' });
+
+  doc.setFontSize(17);
+  doc.setTextColor(15, 23, 42);
+  doc.text(formatPdfCurrency(data.amount), pageWidth / 2, y + 14.5, { align: 'center' });
+
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  const words = amountToWords(data.amount) || `${formatPdfCurrency(data.amount)} Only`;
+  doc.text(words, pageWidth / 2, y + 20.5, { align: 'center', maxWidth: contentWidth - 8 });
+
+  y += 30;
+
+  const drawRow = (label: string, value: string) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(label, marginX, y);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    const wrapped = doc.splitTextToSize(value || '-', contentWidth * 0.62);
+    doc.text(wrapped, pageWidth - marginX, y, { align: 'right' });
+
+    const rowHeight = Math.max(7.5, wrapped.length * 4.5 + 3);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(marginX, y + rowHeight - 2.5, pageWidth - marginX, y + rowHeight - 2.5);
+    y += rowHeight;
+  };
+
+  drawRow('Receipt No', `#${data.receiptNo}`);
+  drawRow('Date', data.date);
+  if (data.invoiceIds) {
+    drawRow('Against Invoice', data.invoiceIds);
+  }
+  drawRow('Flat No', data.flat);
+  drawRow('Received From', data.name);
+  drawRow('Payment Period', data.remarks || 'Maintenance');
+  drawRow('Payment Mode', data.paymentMode === 'BANK' ? 'Bank Transfer / UPI' : 'Cash');
+
+  // Charges Breakup if provided
+  const lines = (data.breakdownText || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 0) {
+    y += 2;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text('CHARGES BREAKUP', marginX, y);
+    y += 4.5;
+    lines.forEach((line) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(30, 41, 59);
+      doc.text(`• ${line}`, marginX + 2, y, { maxWidth: contentWidth - 4 });
+      y += 4.5;
+    });
+  }
+
+  // PAID badge
+  y += 6;
+  doc.setFillColor(240, 253, 244);
+  doc.setDrawColor(21, 128, 61);
+  doc.setLineWidth(0.6);
+  doc.roundedRect(pageWidth - marginX - 30, y, 30, 10, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(21, 128, 61);
+  doc.text('PAID', pageWidth - marginX - 15, y + 6.8, { align: 'center' });
+
+  // Signature Footer
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.3);
+  doc.line(marginX, pageHeight - 18, pageWidth - marginX, pageHeight - 18);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Authorized Signature', pageWidth - marginX, pageHeight - 12, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.text('Computer Generated Receipt • Continental Heights B Wing', marginX, pageHeight - 12);
+
+  const safeFlat = (data.flat || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  doc.save(`Receipt_${data.receiptNo}_${safeFlat}.pdf`);
+};
+
+export interface IndividualDemandPdfInput {
+  invoiceNo?: string;
+  monthStr: string;
+  monthLabel: string;
+  issueDate?: string;
+  dueDate?: string;
+  flatNumber: string;
+  ownerName: string;
+  isRented?: boolean;
+  maintenanceAmount: number;
+  parking2WAmount: number;
+  paidAmount: number;
+  previousArrears: number;
+  breakdown: { monthName: string; amount: number; year: number }[];
+  totalPayable: number;
+  notes?: string;
+}
+
+export const exportIndividualDemandPDF = (item: IndividualDemandPdfInput): void => {
+  const grossCurrent = item.maintenanceAmount + item.parking2WAmount;
+  const currentDue = Math.max(0, grossCurrent - item.paidAmount);
+
+  const rows: (string | number)[][] = [
+    [
+      `Monthly Maintenance (${item.isRented ? 'Rented Flat' : 'Owner Staying'})`,
+      formatPdfCurrency(item.maintenanceAmount),
+    ],
+  ];
+  if (item.parking2WAmount > 0) {
+    rows.push(['2-Wheeler Parking Charge', formatPdfCurrency(item.parking2WAmount)]);
+  }
+  if (item.paidAmount > 0) {
+    rows.push([`Less: Advance / Already Paid for ${item.monthLabel}`, `- ${formatPdfCurrency(item.paidAmount)}`]);
+  }
+  if (item.previousArrears > 0) {
+    const arrearsNote = item.breakdown.length > 0
+      ? `Previous Pending Arrears (${item.breakdown.map((b) => `${b.monthName} ${b.year}: ${formatPdfCurrency(b.amount)}`).join(', ')})`
+      : 'Previous Pending Arrears';
+    rows.push([arrearsNote, formatPdfCurrency(item.previousArrears)]);
+  }
+
+  const infoGrid: PdfSummaryItem[] = [
+    { label: 'Flat Number', value: item.flatNumber },
+    { label: 'Invoice / Demand No', value: item.invoiceNo || `DEMAND-${item.monthStr}` },
+    { label: 'Member Name', value: item.ownerName || '-' },
+    { label: 'Occupancy Rate', value: item.isRented ? 'Rented (Rs. 2,800/mo)' : 'Owner (Rs. 2,500/mo)' },
+    { label: 'Bill Issue Date', value: item.issueDate ? formatPdfDate(item.issueDate) : `01 ${item.monthLabel}` },
+    { label: 'Payment Due Date', value: item.dueDate ? formatPdfDate(item.dueDate) : `10 ${item.monthLabel}` },
+  ];
+
+  const safeFlat = item.flatNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
+  exportVectorPDF({
+    filename: `Demand_${item.monthStr}_${safeFlat}.pdf`,
+    title: 'Monthly Maintenance & Parking Demand Note',
+    subtitle: `Billing Period: ${item.monthLabel}`,
+    infoGrid,
+    summary: [
+      { label: 'Net Current Month', value: formatPdfCurrency(currentDue) },
+      { label: 'Previous Arrears', value: formatPdfCurrency(item.previousArrears) },
+      { label: 'Total Payable', value: formatPdfCurrency(item.totalPayable) },
+    ],
+    sections: [
+      {
+        sectionTitle: 'Charge Details',
+        columns: [
+          { header: 'Description' },
+          { header: 'Amount', width: 42, align: 'right' },
+        ],
+        rows,
+        foot: [['TOTAL PAYABLE BY 10TH OF MONTH', formatPdfCurrency(item.totalPayable)]],
+      },
+    ],
+    callout: item.notes
+      ? { label: 'Note', value: item.notes }
+      : { label: 'Office Timings: 8:00 PM to 10:00 PM', value: item.totalPayable <= 0 ? 'NO DUES' : `DUE: ${formatPdfCurrency(item.totalPayable)}` },
+  });
+};
+
+export interface ConsolidatedDemandRow {
+  flatNumber: string;
+  ownerName: string;
+  invoiceNo?: string;
+  isRented?: boolean;
+  maintenanceAmount: number;
+  parking2WAmount: number;
+  paidAmount: number;
+  previousArrears: number;
+  currentDue: number;
+  totalPayable: number;
+  statusLabel: string;
+}
+
+export const exportConsolidatedDemandPDF = (options: {
+  monthStr: string;
+  monthLabel: string;
+  rows: ConsolidatedDemandRow[];
+}): void => {
+  const totalMaint = options.rows.reduce((s, r) => s + r.maintenanceAmount, 0);
+  const totalPark = options.rows.reduce((s, r) => s + r.parking2WAmount, 0);
+  const totalPaid = options.rows.reduce((s, r) => s + r.paidAmount, 0);
+  const totalArrears = options.rows.reduce((s, r) => s + r.previousArrears, 0);
+  const totalCurrent = options.rows.reduce((s, r) => s + r.currentDue, 0);
+  const grandTotal = options.rows.reduce((s, r) => s + r.totalPayable, 0);
+
+  exportVectorPDF({
+    filename: `All_Flats_Demand_${options.monthStr}.pdf`,
+    title: 'Monthly Demand Notice & Consolidated Invoices',
+    subtitle: `Billing Month: ${options.monthLabel}  |  Generated on 1st of Month  |  Due by 10th`,
+    orientation: 'landscape',
+    summary: [
+      { label: 'Maintenance + 2W Park', value: formatPdfCurrency(totalMaint + totalPark) },
+      { label: 'Pre-Paid / Credits', value: formatPdfCurrency(totalPaid) },
+      { label: 'Previous Arrears', value: formatPdfCurrency(totalArrears) },
+      { label: 'Total Receivable', value: formatPdfCurrency(grandTotal) },
+    ],
+    sections: [
+      {
+        columns: [
+          { header: 'Flat', width: 20 },
+          { header: 'Invoice No.', width: 32 },
+          { header: 'Owner / Member' },
+          { header: 'Maint.', width: 24, align: 'right' },
+          { header: '2W Park', width: 22, align: 'right' },
+          { header: 'Paid/Cr', width: 24, align: 'right' },
+          { header: 'Arrears', width: 24, align: 'right' },
+          { header: 'Net Cur.', width: 24, align: 'right' },
+          { header: 'Total Due', width: 28, align: 'right' },
+          { header: 'Status', width: 22, align: 'center' },
+        ],
+        rows: options.rows.map((r) => [
+          r.flatNumber,
+          r.invoiceNo || '-',
+          `${r.ownerName || '-'}${r.isRented ? ' (R)' : ''}`,
+          formatPdfCurrency(r.maintenanceAmount),
+          r.parking2WAmount > 0 ? formatPdfCurrency(r.parking2WAmount) : '-',
+          r.paidAmount > 0 ? formatPdfCurrency(r.paidAmount) : '-',
+          r.previousArrears > 0 ? formatPdfCurrency(r.previousArrears) : '-',
+          r.currentDue > 0 ? formatPdfCurrency(r.currentDue) : '-',
+          formatPdfCurrency(r.totalPayable),
+          r.statusLabel,
+        ]),
+        foot: [
+          [
+            '',
+            `${options.rows.length} Flats`,
+            'GRAND TOTAL',
+            formatPdfCurrency(totalMaint),
+            formatPdfCurrency(totalPark),
+            formatPdfCurrency(totalPaid),
+            formatPdfCurrency(totalArrears),
+            formatPdfCurrency(totalCurrent),
+            formatPdfCurrency(grandTotal),
+            '',
+          ],
+        ],
+      },
+    ],
+  });
 };

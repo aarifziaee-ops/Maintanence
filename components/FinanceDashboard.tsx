@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { AppState, FinancialRecord } from '../types';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
-import { formatCurrency, formatDate, getTodayDateString, calculateExpectedTotalBefore } from '../utils/helpers';
+import { formatCurrency, formatDate, getTodayDateString, calculateExpectedTotalBefore, shiftMonthString, formatMonthLabel, parseLocalDate } from '../utils/helpers';
 import { exportVectorPDF, formatPdfCurrency, formatPdfShortDate } from '../utils/pdfExport';
 import { Wallet, Plus, Trash2, Edit2, ChevronLeft, ChevronRight, IndianRupee, ArrowUpRight, ArrowDownRight, Download, Search, BookOpen, Tags, ChevronRight as ChevronRightIcon, ArrowLeft, Layers } from 'lucide-react';
 import { deleteFinancialRecord } from '../services/storageService';
@@ -22,12 +22,12 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
   const [activeTab, setActiveTab] = useState<FinanceTab>('OVERVIEW');
   const [recordToDelete, setRecordToDelete] = useState<FinancialRecord | null>(null);
 
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [selectedMonth, setSelectedMonth] = useState(getTodayDateString().slice(0, 7));
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
   useEffect(() => {
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = getTodayDateString().slice(0, 7);
     const hasCurrentData = state.financialRecords.some(r => r.date.startsWith(currentMonth));
     if (!hasCurrentData && state.financialRecords.length > 0) {
       const sorted = [...state.financialRecords].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -36,15 +36,11 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
   }, [state.financialRecords]);
 
   const handlePrevMonth = () => {
-    const d = new Date(selectedMonth + '-01');
-    d.setMonth(d.getMonth() - 1);
-    setSelectedMonth(d.toISOString().slice(0, 7));
+    setSelectedMonth(prev => shiftMonthString(prev, -1));
   };
 
   const handleNextMonth = () => {
-    const d = new Date(selectedMonth + '-01');
-    d.setMonth(d.getMonth() + 1);
-    setSelectedMonth(d.toISOString().slice(0, 7));
+    setSelectedMonth(prev => shiftMonthString(prev, 1));
   };
 
   const balanceData = useMemo(() => {
@@ -168,8 +164,8 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
       .map(r => ({ ...r, displayTitle: r.description || 'No narration', displayCategory: r.category }));
       
     const maintenanceRecords = selectedCategory === 'Maintenance' 
-      ? state.transactions.map(t => ({
-          id: `m-${t.receiptNo}-${t.flatId}-${t.timestamp || t.amount}`,
+      ? state.transactions.map((t, idx) => ({
+          id: `m-${t.id || `${t.receiptNo}-${t.flatId}-${t.timestamp || t.amount}-${idx}`}`,
           date: t.date,
           type: 'INCOME' as const,
           amount: t.amount,
@@ -196,7 +192,7 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
   }, [state.financialRecords, state.transactions, state.hallBookings, selectedCategory]);
 
   const generatePDF = () => {
-    const monthLabel = new Date(selectedMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    const monthLabel = formatMonthLabel(selectedMonth, { month: 'long' });
     const monthRecords = state.financialRecords
       .filter(r => r.date.startsWith(selectedMonth) && r.type !== 'VENDOR_BILL')
       .sort((a, b) => a.date.localeCompare(b.date));
@@ -287,7 +283,7 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
         <div className="px-5 py-3 flex items-center justify-between">
             <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-800 rounded-full p-1">
                 <button onClick={handlePrevMonth} className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white dark:hover:bg-slate-700 text-slate-500 transition-all shadow-sm"><ChevronLeft size={16} /></button>
-                <span className="text-sm font-bold text-slate-800 dark:text-white px-2 min-w-[100px] text-center">{new Date(selectedMonth + '-01').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}</span>
+                <span className="text-sm font-bold text-slate-800 dark:text-white px-2 min-w-[100px] text-center">{formatMonthLabel(selectedMonth, { month: 'short' })}</span>
                 <button onClick={handleNextMonth} className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white dark:hover:bg-slate-700 text-slate-500 transition-all shadow-sm"><ChevronRight size={16} /></button>
             </div>
             <button onClick={generatePDF} className="flex items-center space-x-2 px-3 py-2 bg-slate-800 dark:bg-black text-white rounded-lg shadow-lg active:scale-95"><Download size={14} /><span className="text-xs font-bold">PDF</span></button>
@@ -338,8 +334,8 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
                
                const maintenanceRecords = state.transactions
                  .filter(t => t.date.startsWith(selectedMonth))
-                 .map(t => ({
-                    id: `m-${t.receiptNo}-${t.flatId}-${t.timestamp || t.amount}`,
+                 .map((t, idx) => ({
+                    id: `m-${t.id || `${t.receiptNo}-${t.flatId}-${t.timestamp || t.amount}-${idx}`}`,
                     date: t.date,
                     type: 'INCOME' as const,
                     amount: t.amount,
@@ -478,8 +474,8 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
                            <div key={r.id} className="p-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors group">
                               <div className="flex items-center space-x-4 flex-1 min-w-0">
                                  <div className="text-center min-w-[50px] shrink-0">
-                                    <p className="text-[9px] font-black text-slate-400 uppercase">{new Date(r.date).toLocaleDateString('en-IN', { month: 'short' })}</p>
-                                    <p className="text-lg font-black text-slate-800 dark:text-white leading-none">{new Date(r.date).getDate()}</p>
+                                    <p className="text-[9px] font-black text-slate-400 uppercase">{parseLocalDate(r.date).toLocaleDateString('en-IN', { month: 'short' })}</p>
+                                    <p className="text-lg font-black text-slate-800 dark:text-white leading-none">{parseLocalDate(r.date).getDate()}</p>
                                  </div>
                                  <div className="min-w-0 flex-1">
                                     <p className="text-sm font-black text-slate-800 dark:text-white leading-tight break-words">{(() => { const record = r as any; return r.displayTitle || record.description || 'No description'; })()}</p>

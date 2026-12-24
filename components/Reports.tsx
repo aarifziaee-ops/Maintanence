@@ -1,9 +1,10 @@
 
 import React, { useMemo, useState } from 'react';
-import { AppState, PaymentStatus, Transaction } from '../types';
-import { formatCurrency, formatDate, generateWhatsAppLink, getTodayDateString, generateReminderLink, generateSmartBillLink, getOutstandingBreakdown, generateDetailedReminderLink, calculateExpectedTotalBefore, calculateMaintenanceForMonth, getTransactionsForMonth, parseMonthsFromRemarks } from '../utils/helpers';
-import { exportVectorPDF, formatPdfCurrency, formatPdfDate, formatPdfShortDate } from '../utils/pdfExport';
-import { Users, Clock, AlertCircle, Share2, Edit2, Calendar, Download, MessageCircle, FileText, CheckCircle2, CalendarDays, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Sparkles } from 'lucide-react';
+import { AppState, Invoice, PaymentStatus, Transaction } from '../types';
+import { generateMonthlyInvoicesForMonth, getBillingSettings, updateInvoiceRecord } from '../services/storageService';
+import { formatCurrency, formatDate, generateWhatsAppLink, getTodayDateString, generateReminderLink, generateSmartBillLink, getOutstandingBreakdown, generateDetailedReminderLink, calculateExpectedTotalBefore, calculateMaintenanceForMonth, calculateParking2WForMonth, getTransactionsForMonth, parseMonthsFromRemarks, shiftMonthString, formatMonthLabel, parseLocalDate, getWhatsAppChatUrl } from '../utils/helpers';
+import { exportVectorPDF, exportIndividualDemandPDF, exportConsolidatedDemandPDF, formatPdfCurrency, formatPdfDate, formatPdfShortDate } from '../utils/pdfExport';
+import { Users, Clock, AlertCircle, Share2, Edit2, Calendar, Download, MessageCircle, FileText, CheckCircle2, CalendarDays, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Sparkles, Search, X, ScrollText, Bike, Banknote, AlertTriangle, PlusCircle } from 'lucide-react';
 import { MAINTENANCE_AMOUNT } from '../constants';
 
 interface ReportsProps {
@@ -16,81 +17,96 @@ interface ReportsProps {
 
 const formatShortDate = (dateStr: string) => {
     if (!dateStr) return '';
-    const d = new Date(dateStr);
+    const d = parseLocalDate(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
     return `${d.getDate()}-${d.getMonth() + 1}-${d.getFullYear().toString().slice(2)}`;
 };
 
 const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTransaction }) => {
-  const [activeTab, setActiveTab] = useState<'DAILY' | 'UNPAID' | 'OUTSTANDING' | 'AUDIT' | 'BILLING' | 'BANK_TRANSFER' | 'OWNERS' | 'TENANTS' | 'ADVANCE'>(view === 'UNPAID_LIST' ? 'UNPAID' : 'DAILY');
+  const [activeTab, setActiveTab] = useState<'DAILY' | 'DAILY_CASH' | 'UNPAID' | 'OUTSTANDING' | 'AUDIT' | 'BILLING' | 'PARKING' | 'BANK_TRANSFER' | 'OWNERS' | 'TENANTS' | 'ADVANCE' | 'STATEMENT'>(view === 'UNPAID_LIST' ? 'UNPAID' : 'DAILY');
   
+  const billingSettings = useMemo(() => getBillingSettings(state), [state]);
+
   // Date Range State for Collection Report
   const [fromDate, setFromDate] = useState<string>(getTodayDateString());
   const [toDate, setToDate] = useState<string>(getTodayDateString());
 
+  // Date Range State for Daily Cash Summary Report
+  const [cashFromDate, setCashFromDate] = useState<string>(`${getTodayDateString().slice(0, 7)}-01`);
+  const [cashToDate, setCashToDate] = useState<string>(getTodayDateString());
+
   // Month State for Unpaid Report
-  const [unpaidMonth, setUnpaidMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [unpaidMonth, setUnpaidMonth] = useState(getTodayDateString().slice(0, 7)); // YYYY-MM
   
   // Month State for Billing Report
-  const [billingMonth, setBillingMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [billingMonth, setBillingMonth] = useState(getTodayDateString().slice(0, 7)); // YYYY-MM
+
+  // Billing Invoice Edit Modal & Status Notice
+  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [editInvMaint, setEditInvMaint] = useState<number>(2500);
+  const [editInvPark, setEditInvPark] = useState<number>(0);
+  const [editInvRented, setEditInvRented] = useState<boolean>(false);
+  const [editInvNotes, setEditInvNotes] = useState<string>('');
+  const [billingNotice, setBillingNotice] = useState<string | null>(null);
+
+  // Parking Report Filter & Search
+  const [parkingFilter, setParkingFilter] = useState<'ALL_REGISTERED' | '2W_ACTIVE' | '4W_RECORDED' | 'DUPLICATES' | 'ALL_FLATS'>('ALL_REGISTERED');
+  const [parkingSearch, setParkingSearch] = useState<string>('');
 
   // Month State for Advance Report
-  const [advanceMonth, setAdvanceMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [advanceMonth, setAdvanceMonth] = useState(getTodayDateString().slice(0, 7)); // YYYY-MM
   
   // Year State for Audit Report
   const [auditYear, setAuditYear] = useState(new Date().getFullYear().toString());
 
   // Month State for Bank Transfer Report
-  const [bankTransferMonth, setBankTransferMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [bankTransferMonth, setBankTransferMonth] = useState(getTodayDateString().slice(0, 7)); // YYYY-MM
 
   // Copy State
   const [copied, setCopied] = useState(false);
 
+  // Search & Date Range State for Outstanding Report
+  const [outstandingSearch, setOutstandingSearch] = useState<string>('');
+  const [outstandingFromDate, setOutstandingFromDate] = useState<string>('');
+  const [outstandingToDate, setOutstandingToDate] = useState<string>('');
+
+  // Flat Statement Tab State
+  const [statementQuery, setStatementQuery] = useState<string>('');
+  const [selectedStatementFlatId, setSelectedStatementFlatId] = useState<string | null>(null);
+  const [statementSearchError, setStatementSearchError] = useState<string>('');
+  const [statementMatches, setStatementMatches] = useState<AppState['flats']>([]);
+  const [showStatementDropdown, setShowStatementDropdown] = useState<boolean>(false);
+
   const handlePrevMonth = () => {
-    const d = new Date(unpaidMonth + '-01');
-    d.setMonth(d.getMonth() - 1);
-    setUnpaidMonth(d.toISOString().slice(0, 7));
+    setUnpaidMonth(prev => shiftMonthString(prev, -1));
   };
 
   const handleNextMonth = () => {
-    const d = new Date(unpaidMonth + '-01');
-    d.setMonth(d.getMonth() + 1);
-    setUnpaidMonth(d.toISOString().slice(0, 7));
+    setUnpaidMonth(prev => shiftMonthString(prev, 1));
   };
   
   const handlePrevBillingMonth = () => {
-    const d = new Date(billingMonth + '-01');
-    d.setMonth(d.getMonth() - 1);
-    setBillingMonth(d.toISOString().slice(0, 7));
+    setBillingMonth(prev => shiftMonthString(prev, -1));
   };
 
   const handleNextBillingMonth = () => {
-    const d = new Date(billingMonth + '-01');
-    d.setMonth(d.getMonth() + 1);
-    setBillingMonth(d.toISOString().slice(0, 7));
+    setBillingMonth(prev => shiftMonthString(prev, 1));
   };
 
   const handlePrevAdvanceMonth = () => {
-    const d = new Date(advanceMonth + '-01');
-    d.setMonth(d.getMonth() - 1);
-    setAdvanceMonth(d.toISOString().slice(0, 7));
+    setAdvanceMonth(prev => shiftMonthString(prev, -1));
   };
 
   const handleNextAdvanceMonth = () => {
-    const d = new Date(advanceMonth + '-01');
-    d.setMonth(d.getMonth() + 1);
-    setAdvanceMonth(d.toISOString().slice(0, 7));
+    setAdvanceMonth(prev => shiftMonthString(prev, 1));
   };
 
   const handlePrevBankTransferMonth = () => {
-    const d = new Date(bankTransferMonth + '-01');
-    d.setMonth(d.getMonth() - 1);
-    setBankTransferMonth(d.toISOString().slice(0, 7));
+    setBankTransferMonth(prev => shiftMonthString(prev, -1));
   };
 
   const handleNextBankTransferMonth = () => {
-    const d = new Date(bankTransferMonth + '-01');
-    d.setMonth(d.getMonth() + 1);
-    setBankTransferMonth(d.toISOString().slice(0, 7));
+    setBankTransferMonth(prev => shiftMonthString(prev, 1));
   };
 
   const rangeReport = useMemo(() => {
@@ -113,59 +129,225 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     });
   }, [state.flats, state.outstandingBalances, unpaidMonth]);
 
-  // Calculate Billing Data
+  // Calculate Billing Data (pre-2027 untouched; 2027+ integrates generated invoices + 2W parking + pre-paid credits)
   const billingData = useMemo(() => {
     const [selYearStr, selMonthStr] = billingMonth.split('-');
     const selYear = parseInt(selYearStr, 10);
     const selMonth = parseInt(selMonthStr, 10);
-    
+    const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const invoiceStart = billingSettings.invoiceStartMonth || '2027-01';
+    const isModernPeriod = billingMonth >= invoiceStart;
+
     return state.flats.map(flat => {
-      // Find all outstanding balances for this flat from state.outstandingBalances that are BEFORE the selected billingMonth (YYYY-MM)
+      // 1. Pre-2027 or un-invoiced DB outstanding balances BEFORE selected billingMonth
       const flatOutstanding = state.outstandingBalances?.filter((ob) => (ob.flatId === flat.id || ob.flatId === flat.flatNumber) && ob.month < billingMonth) || [];
       
       const breakdown = flatOutstanding.map((ob) => {
         const [yearStr, monthStr] = ob.month.split('-');
         const year = parseInt(yearStr, 10);
         const monthIndex = parseInt(monthStr, 10) - 1;
-        const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
         return {
-          monthName: MONTHS_LONG[monthIndex],
+          monthName: MONTHS_LONG[monthIndex] || ob.month,
           amount: ob.amount,
-          year: year
+          year: isNaN(year) ? 0 : year
         };
       });
+
+      // 2. Also include unpaid/partial 2027+ generated invoices from earlier months
+      const priorOpenInvoices = isModernPeriod
+        ? (state.invoices || [])
+            .filter(
+              (inv) =>
+                (inv.flatId === flat.id || inv.flatNumber === flat.flatNumber) &&
+                inv.month < billingMonth &&
+                inv.status !== 'PAID' &&
+                inv.totalAmount - (inv.paidAmount || 0) > 0
+            )
+            .sort((a, b) => a.month.localeCompare(b.month))
+        : [];
+
+      priorOpenInvoices.forEach((inv) => {
+        const rem = Math.max(0, inv.totalAmount - (inv.paidAmount || 0));
+        const [yearStr, monthStr] = inv.month.split('-');
+        const year = parseInt(yearStr, 10);
+        const monthIndex = parseInt(monthStr, 10) - 1;
+        breakdown.push({
+          monthName: `${MONTHS_LONG[monthIndex] || inv.month} (${inv.invoiceNo})`,
+          amount: rem,
+          year: isNaN(year) ? 0 : year,
+        });
+      });
       
-      const previousArrears = flatOutstanding.reduce((sum, ob) => sum + ob.amount, 0);
+      const previousArrears =
+        flatOutstanding.reduce((sum, ob) => sum + ob.amount, 0) +
+        priorOpenInvoices.reduce((sum, inv) => sum + Math.max(0, inv.totalAmount - (inv.paidAmount || 0)), 0);
+
+      // Generated invoice for billingMonth (if any)
+      const monthInvoice = isModernPeriod
+        ? (state.invoices || []).find(
+            (inv) =>
+              inv.month === billingMonth &&
+              (inv.flatId === flat.id || inv.flatNumber === flat.flatNumber)
+          ) || null
+        : null;
+
+      if (monthInvoice) {
+        const remainingCurrent = Math.max(0, monthInvoice.totalAmount - (monthInvoice.paidAmount || 0));
+        const totalPayable = previousArrears + remainingCurrent;
+        return {
+          ...flat,
+          previousArrears,
+          currentMonthDue: remainingCurrent,
+          totalPayable,
+          isBillingMonthPaid: remainingCurrent <= 0,
+          breakdown,
+          invoice: monthInvoice,
+          invoiceNo: monthInvoice.invoiceNo,
+          maintenanceAmount: monthInvoice.maintenanceAmount,
+          parking2WAmount: monthInvoice.parking2WAmount,
+          paidCredit: monthInvoice.paidAmount || 0,
+          invoiceStatus: monthInvoice.status,
+          isRentedForBill: monthInvoice.isRented,
+        };
+      }
 
       // Check if billingMonth has already been paid for this flat (either in advance or on time)
-      const isBillingMonthPaid = state.transactions.some(t => 
+      const billingMonthTxs = state.transactions.filter(t => 
         (t.flatId === flat.id || t.flatNumber === flat.flatNumber) && 
         parseMonthsFromRemarks(t.remarks, t.date).includes(billingMonth)
       );
+      const isBillingMonthPaidLegacy = billingMonthTxs.length > 0;
 
       const billingMonthOb = state.outstandingBalances?.find(ob => (ob.flatId === flat.id || ob.flatId === flat.flatNumber) && ob.month === billingMonth);
 
+      const baseMaint = calculateMaintenanceForMonth(flat, selYear, selMonth);
+      const baseParking = isModernPeriod ? calculateParking2WForMonth(flat, selYear, selMonth, billingSettings) : 0;
+
+      let paidCredit = 0;
       let currentMonthDue = 0;
-      if (isBillingMonthPaid) {
-        currentMonthDue = 0;
-      } else if (billingMonthOb) {
-        currentMonthDue = billingMonthOb.amount;
+      if (!isModernPeriod) {
+        if (isBillingMonthPaidLegacy) {
+          currentMonthDue = 0;
+          paidCredit = baseMaint;
+        } else if (billingMonthOb) {
+          currentMonthDue = billingMonthOb.amount;
+        } else {
+          currentMonthDue = baseMaint;
+        }
       } else {
-        currentMonthDue = calculateMaintenanceForMonth(flat, selYear, selMonth);
+        if (isBillingMonthPaidLegacy) {
+          // If pre-paid only maintenance (e.g. 2500) before parking sticker was active (total 2600), show remaining 100!
+          paidCredit = Math.min(baseMaint + baseParking, baseMaint);
+          currentMonthDue = Math.max(0, baseMaint + baseParking - paidCredit);
+        } else if (billingMonthOb) {
+          currentMonthDue = billingMonthOb.amount;
+        } else {
+          currentMonthDue = baseMaint + baseParking;
+        }
       }
 
       const totalPayable = previousArrears + currentMonthDue;
+      const derivedStatus: Invoice['status'] =
+        currentMonthDue <= 0 ? 'PAID' : paidCredit > 0 ? 'PARTIAL' : 'UNPAID';
       
       return {
         ...flat,
         previousArrears,
         currentMonthDue,
         totalPayable,
-        isBillingMonthPaid,
-        breakdown
+        isBillingMonthPaid: currentMonthDue <= 0,
+        breakdown,
+        invoice: null as Invoice | null,
+        invoiceNo: '',
+        maintenanceAmount: baseMaint,
+        parking2WAmount: baseParking,
+        paidCredit,
+        invoiceStatus: derivedStatus,
+        isRentedForBill: Boolean(flat.isRented),
       };
     }).sort((a, b) => a.flatNumber.localeCompare(b.flatNumber));
-  }, [state.flats, state.outstandingBalances, state.transactions, billingMonth]);
+  }, [state.flats, state.outstandingBalances, state.transactions, state.invoices, billingMonth, billingSettings]);
+
+  const parkingReportData = useMemo(() => {
+    const freq2W = new Map<string, number>();
+    const freq4W = new Map<string, number>();
+    state.flats.forEach((f) => {
+      const s2 = (f.parking2WStickerNo || '').trim().toUpperCase();
+      const s4 = (f.parking4WStickerNo || '').trim().toUpperCase();
+      if (s2) freq2W.set(s2, (freq2W.get(s2) || 0) + 1);
+      if (s4) freq4W.set(s4, (freq4W.get(s4) || 0) + 1);
+    });
+
+    const q = parkingSearch.trim().toLowerCase();
+    const rate = Number(billingSettings.parking2WRate) || 100;
+
+    return [...state.flats]
+      .sort((a, b) => a.flatNumber.localeCompare(b.flatNumber))
+      .map((f) => {
+        const s2 = (f.parking2WStickerNo || '').trim().toUpperCase();
+        const s4 = (f.parking4WStickerNo || '').trim().toUpperCase();
+        const dup2W = Boolean(s2 && (freq2W.get(s2) || 0) > 1);
+        const dup4W = Boolean(s4 && (freq4W.get(s4) || 0) > 1);
+        const has2WData = Boolean(f.parking2WActive || (f.vehicle2WNumbers || '').trim() || (f.vehicle2WCount || 0) > 0);
+        const has4WData = Boolean(s4 || (f.vehicle4WNumbers || '').trim() || (f.vehicle4WCount || 0) > 0);
+        return {
+          ...f,
+          dup2W,
+          dup4W,
+          has2WData,
+          has4WData,
+          monthlyFee: f.parking2WActive ? rate : 0,
+        };
+      })
+      .filter((row) => {
+        if (parkingFilter === '2W_ACTIVE' && !row.parking2WActive) return false;
+        if (parkingFilter === '4W_RECORDED' && !row.has4WData) return false;
+        if (parkingFilter === 'DUPLICATES' && !row.dup2W && !row.dup4W) return false;
+        if (parkingFilter === 'ALL_REGISTERED' && !row.has2WData && !row.has4WData) return false;
+        if (!q) return true;
+        return (
+          row.flatNumber.toLowerCase().includes(q) ||
+          (row.ownerName || '').toLowerCase().includes(q) ||
+          (row.tenantName || '').toLowerCase().includes(q) ||
+          (row.parking2WStickerNo || '').toLowerCase().includes(q) ||
+          (row.vehicle2WNumbers || '').toLowerCase().includes(q) ||
+          (row.parking4WStickerNo || '').toLowerCase().includes(q) ||
+          (row.vehicle4WNumbers || '').toLowerCase().includes(q)
+        );
+      });
+  }, [state.flats, parkingFilter, parkingSearch, billingSettings.parking2WRate]);
+
+  const dailyCashSummary = useMemo(() => {
+    const grouped = new Map<string, { date: string; cashCount: number; cashAmount: number; bankCount: number; bankAmount: number; receiptNos: number[] }>();
+    (state.transactions || []).forEach((t) => {
+      const d = (t.date || '').split('T')[0];
+      if (!d) return;
+      if (cashFromDate && d < cashFromDate) return;
+      if (cashToDate && d > cashToDate) return;
+      const entry = grouped.get(d) || { date: d, cashCount: 0, cashAmount: 0, bankCount: 0, bankAmount: 0, receiptNos: [] };
+      if ((t.paymentMode || 'CASH') === 'CASH') {
+        entry.cashCount += 1;
+        entry.cashAmount += Number(t.amount) || 0;
+        entry.receiptNos.push(t.receiptNo);
+      } else {
+        entry.bankCount += 1;
+        entry.bankAmount += Number(t.amount) || 0;
+      }
+      grouped.set(d, entry);
+    });
+
+    return Array.from(grouped.values())
+      .filter((row) => row.cashCount > 0)
+      .map((row) => {
+        const sortedNos = [...row.receiptNos].sort((a, b) => a - b);
+        const receiptRange =
+          sortedNos.length === 1
+            ? `#${sortedNos[0]}`
+            : `#${sortedNos[0]} - #${sortedNos[sortedNos.length - 1]}`;
+        return { ...row, receiptRange };
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [state.transactions, cashFromDate, cashToDate]);
 
   const advanceReport = useMemo(() => {
     const result: {
@@ -190,7 +372,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
           const advLabels = advMonths.map(mStr => {
             const [yr, mIndexStr] = mStr.split('-');
             const mIdx = parseInt(mIndexStr, 10) - 1;
-            return `${MONTHS_LONG[mIdx]} ${yr}`;
+            return `${MONTHS_LONG[mIdx] || mIndexStr} ${yr}`;
           });
 
           const prop = coveredMonths.length > 0 ? (advMonths.length / coveredMonths.length) : 1;
@@ -230,6 +412,207 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     const [yr, mo] = monthStr.split('-');
     return calculateMaintenanceForMonth(flat, parseInt(yr, 10), parseInt(mo, 10));
   };
+
+  const outstandingReportData = useMemo(() => {
+    const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const query = outstandingSearch.trim().toLowerCase();
+    const fromMonth = outstandingFromDate ? outstandingFromDate.slice(0, 7) : '';
+    const toMonth = outstandingToDate ? outstandingToDate.slice(0, 7) : '';
+
+    return state.flats
+      .filter((flat) => {
+        if (!query) return true;
+        return (
+          flat.flatNumber.toLowerCase().includes(query) ||
+          (flat.ownerName || '').toLowerCase().includes(query)
+        );
+      })
+      .map((flat) => {
+        const flatOutstanding = (state.outstandingBalances || [])
+          .filter((ob) => {
+            const matchesFlat = ob.flatId === flat.id || ob.flatId === flat.flatNumber;
+            if (!matchesFlat) return false;
+            if (fromMonth && ob.month < fromMonth) return false;
+            if (toMonth && ob.month > toMonth) return false;
+            return true;
+          })
+          .sort((a, b) => a.month.localeCompare(b.month));
+
+        const breakdown = flatOutstanding.map((ob) => {
+          const [yearStr, monthStr] = ob.month.split('-');
+          const year = parseInt(yearStr, 10);
+          const monthIndex = parseInt(monthStr, 10) - 1;
+          return {
+            monthName: MONTHS_LONG[monthIndex] || ob.month,
+            amount: ob.amount,
+            year: isNaN(year) ? 0 : year,
+          };
+        });
+
+        const monthsText = flatOutstanding
+          .map((ob) => {
+            const [yr, mStr] = ob.month.split('-');
+            const mIdx = parseInt(mStr, 10) - 1;
+            return `${MONTHS_SHORT[mIdx] || mStr} ${yr.slice(2)} (${Math.round(ob.amount)})`;
+          })
+          .join(', ');
+
+        const arrears = flatOutstanding.reduce((sum, ob) => sum + ob.amount, 0);
+
+        return {
+          ...flat,
+          arrears,
+          monthsCount: flatOutstanding.length,
+          monthsText,
+          breakdown,
+        };
+      })
+      .filter((f) => f.arrears > 0)
+      .sort((a, b) => b.arrears - a.arrears || a.flatNumber.localeCompare(b.flatNumber));
+  }, [state.flats, state.outstandingBalances, outstandingSearch, outstandingFromDate, outstandingToDate]);
+
+  const normalizeFlatNumberQuery = (raw: string): string | null => {
+    const trimmed = raw.trim().toUpperCase();
+    const match = trimmed.match(/^([A-Z])?[- ]*0*(\d{1,4})$/);
+    if (!match) return null;
+    const wing = match[1] || 'B';
+    const digits = match[2].padStart(4, '0');
+    return `${wing}-${digits}`;
+  };
+
+  const getMatchingFlatsForQuery = (raw: string): AppState['flats'] => {
+    const q = raw.trim().toLowerCase();
+    if (!q) return [];
+    const qClean = q.replace(/[^a-z0-9]/g, '');
+    const canonical = normalizeFlatNumberQuery(raw);
+
+    return [...state.flats]
+      .filter((flat) => {
+        if (canonical && flat.flatNumber.toUpperCase() === canonical) return true;
+        const flatLower = flat.flatNumber.toLowerCase();
+        const flatClean = flatLower.replace(/[^a-z0-9]/g, '');
+        const flatUnpadded = flatClean.replace(/^([a-z])0+/, '$1');
+        const qUnpadded = qClean.replace(/^([a-z])0+/, '$1');
+        return (
+          flatLower.includes(q) ||
+          flatClean.includes(qClean) ||
+          (qUnpadded.length > 0 && flatUnpadded.includes(qUnpadded)) ||
+          (flat.ownerName || '').toLowerCase().includes(q) ||
+          (flat.tenantName || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (canonical) {
+          if (a.flatNumber.toUpperCase() === canonical) return -1;
+          if (b.flatNumber.toUpperCase() === canonical) return 1;
+        }
+        return a.flatNumber.localeCompare(b.flatNumber);
+      });
+  };
+
+  const statementSuggestions = useMemo(() => {
+    if (!statementQuery.trim()) return [];
+    return getMatchingFlatsForQuery(statementQuery).slice(0, 8);
+  }, [state.flats, statementQuery]);
+
+  const selectStatementFlat = (flat: AppState['flats'][number]) => {
+    setSelectedStatementFlatId(flat.id);
+    setStatementQuery(flat.flatNumber);
+    setStatementSearchError('');
+    setStatementMatches([]);
+    setShowStatementDropdown(false);
+  };
+
+  const handleStatementSearch = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const raw = statementQuery.trim();
+    if (!raw) {
+      setSelectedStatementFlatId(null);
+      setStatementMatches([]);
+      setStatementSearchError('Please enter a flat number (e.g. B803) or owner name.');
+      setShowStatementDropdown(false);
+      return;
+    }
+
+    const canonical = normalizeFlatNumberQuery(raw);
+    if (canonical) {
+      const exactCanonical = state.flats.find(
+        (f) => f.flatNumber.toUpperCase() === canonical
+      );
+      if (exactCanonical) {
+        selectStatementFlat(exactCanonical);
+        return;
+      }
+    }
+
+    const rawClean = raw.replace(/[^a-z0-9]/gi, '').toUpperCase();
+    const exactStripped = state.flats.find(
+      (f) => f.flatNumber.replace(/[^a-z0-9]/gi, '').toUpperCase() === rawClean
+    );
+    if (exactStripped) {
+      selectStatementFlat(exactStripped);
+      return;
+    }
+
+    const matches = getMatchingFlatsForQuery(raw);
+    if (matches.length === 1) {
+      selectStatementFlat(matches[0]);
+    } else if (matches.length > 1) {
+      setSelectedStatementFlatId(null);
+      setStatementMatches(matches);
+      setStatementSearchError('');
+      setShowStatementDropdown(false);
+    } else {
+      setSelectedStatementFlatId(null);
+      setStatementMatches([]);
+      setStatementSearchError(`No flat found matching "${raw}".`);
+      setShowStatementDropdown(false);
+    }
+  };
+
+  const selectedStatementFlat = useMemo(() => {
+    if (!selectedStatementFlatId) return null;
+    return state.flats.find((f) => f.id === selectedStatementFlatId) || null;
+  }, [state.flats, selectedStatementFlatId]);
+
+  const statementTransactions = useMemo(() => {
+    if (!selectedStatementFlat) return [];
+    const matching = state.transactions
+      .filter(
+        (t) =>
+          t.flatId === selectedStatementFlat.id ||
+          t.flatNumber === selectedStatementFlat.flatNumber
+      )
+      .sort(
+        (a, b) =>
+          (a.date || '').localeCompare(b.date || '') ||
+          (a.timestamp || 0) - (b.timestamp || 0) ||
+          (a.receiptNo || 0) - (b.receiptNo || 0)
+      );
+
+    let runningTotal = 0;
+    return matching.map((tx) => {
+      runningTotal += tx.amount;
+      return { ...tx, runningTotal };
+    });
+  }, [state.transactions, selectedStatementFlat]);
+
+  const statementTotalPaid = useMemo(
+    () => statementTransactions.reduce((sum, t) => sum + t.amount, 0),
+    [statementTransactions]
+  );
+
+  const statementPendingAmount = useMemo(() => {
+    if (!selectedStatementFlat) return 0;
+    return (state.outstandingBalances || [])
+      .filter(
+        (ob) =>
+          ob.flatId === selectedStatementFlat.id ||
+          ob.flatId === selectedStatementFlat.flatNumber
+      )
+      .reduce((sum, ob) => sum + ob.amount, 0);
+  }, [state.outstandingBalances, selectedStatementFlat]);
 
   const handleDownload = () => {
     const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -271,34 +654,23 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     }
 
     if (activeTab === 'OUTSTANDING') {
-      const outstandingData = state.flats
-        .map((flat) => {
-          const flatOutstanding = (state.outstandingBalances || [])
-            .filter((ob) => ob.flatId === flat.id || ob.flatId === flat.flatNumber)
-            .sort((a, b) => a.month.localeCompare(b.month));
-
-          const arrears = flatOutstanding.reduce((sum, ob) => sum + ob.amount, 0);
-          const monthsText = flatOutstanding
-            .map((ob) => {
-              const [yr, mStr] = ob.month.split('-');
-              const mIdx = parseInt(mStr, 10) - 1;
-              return `${MONTHS_SHORT[mIdx] || mStr} ${yr.slice(2)} (${Math.round(ob.amount)})`;
-            })
-            .join(', ');
-
-          return { ...flat, arrears, monthsCount: flatOutstanding.length, monthsText };
-        })
-        .filter((f) => f.arrears > 0)
-        .sort((a, b) => b.arrears - a.arrears || a.flatNumber.localeCompare(b.flatNumber));
-
-      const totalOutstanding = outstandingData.reduce((sum, f) => sum + f.arrears, 0);
+      const totalOutstanding = outstandingReportData.reduce((sum, f) => sum + f.arrears, 0);
+      const subtitleParts = [`As of: ${formatPdfDate(getTodayDateString())}`];
+      if (outstandingFromDate || outstandingToDate) {
+        const fromLbl = outstandingFromDate ? formatPdfDate(outstandingFromDate) : 'Start';
+        const toLbl = outstandingToDate ? formatPdfDate(outstandingToDate) : 'Latest';
+        subtitleParts.push(`Period: ${fromLbl} to ${toLbl}`);
+      }
+      if (outstandingSearch.trim()) {
+        subtitleParts.push(`Filter: "${outstandingSearch.trim()}"`);
+      }
 
       exportVectorPDF({
         filename: `Consolidated_Outstanding_${getTodayDateString()}.pdf`,
         title: 'Consolidated Outstanding Report',
-        subtitle: `As of: ${formatPdfDate(getTodayDateString())}`,
+        subtitle: subtitleParts.join('  |  '),
         summary: [
-          { label: 'Pending Flats', value: `${outstandingData.length} / ${state.flats.length}` },
+          { label: 'Pending Flats', value: `${outstandingReportData.length} / ${state.flats.length}` },
           { label: 'Total Outstanding', value: formatPdfCurrency(totalOutstanding) },
         ],
         sections: [
@@ -310,15 +682,15 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
               { header: 'Pending Months Breakdown' },
               { header: 'Outstanding', width: 28, align: 'right' },
             ],
-            rows: outstandingData.map((f, idx) => [
+            rows: outstandingReportData.map((f, idx) => [
               idx + 1,
               f.flatNumber,
               f.ownerName || '-',
               f.monthsText,
               formatPdfCurrency(f.arrears),
             ]),
-            foot: outstandingData.length > 0
-              ? [['', '', '', `Total Outstanding (${outstandingData.length} Flats)`, formatPdfCurrency(totalOutstanding)]]
+            foot: outstandingReportData.length > 0
+              ? [['', '', '', `Total Outstanding (${outstandingReportData.length} Flats)`, formatPdfCurrency(totalOutstanding)]]
               : undefined,
           },
         ],
@@ -377,7 +749,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     }
 
     if (activeTab === 'UNPAID') {
-      const monthLabel = new Date(unpaidMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const monthLabel = formatMonthLabel(unpaidMonth, { month: 'long' });
       const totalPending = unpaidFlats.reduce((sum, flat) => sum + getUnpaidMonthAmount(flat, unpaidMonth), 0);
 
       exportVectorPDF({
@@ -413,8 +785,118 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
       return;
     }
 
+    if (activeTab === 'DAILY_CASH') {
+      const totalCash = dailyCashSummary.reduce((s, r) => s + r.cashAmount, 0);
+      const totalCashReceipts = dailyCashSummary.reduce((s, r) => s + r.cashCount, 0);
+      exportVectorPDF({
+        filename: `Daily_Cash_Summary_${cashFromDate}_to_${cashToDate}.pdf`,
+        title: 'Daily Cash Collection Summary',
+        subtitle: `Period: ${formatPdfDate(cashFromDate)} to ${formatPdfDate(cashToDate)}`,
+        summary: [
+          { label: 'Collection Days', value: `${dailyCashSummary.length}` },
+          { label: 'Cash Receipts', value: `${totalCashReceipts}` },
+          { label: 'Total Cash Collected', value: formatPdfCurrency(totalCash) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: '#', width: 12, align: 'center' },
+              { header: 'Date', width: 32 },
+              { header: 'Cash Receipts', width: 28, align: 'center' },
+              { header: 'Receipt Range' },
+              { header: 'Cash Collected', width: 36, align: 'right' },
+            ],
+            rows: dailyCashSummary.map((r, i) => [
+              i + 1,
+              formatPdfDate(r.date),
+              `${r.cashCount}`,
+              r.receiptRange,
+              formatPdfCurrency(r.cashAmount),
+            ]),
+            foot:
+              dailyCashSummary.length > 0
+                ? [['', '', `${totalCashReceipts} Receipts`, 'GRAND TOTAL CASH', formatPdfCurrency(totalCash)]]
+                : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'PARKING') {
+      const active2WCount = parkingReportData.filter((r) => r.parking2WActive).length;
+      const recorded4WCount = parkingReportData.filter((r) => r.has4WData).length;
+      const monthly2WTotal = parkingReportData.reduce((s, r) => s + r.monthlyFee, 0);
+
+      exportVectorPDF({
+        filename: `Parking_Directory_${getTodayDateString()}.pdf`,
+        title: 'Parking Allocation & Vehicle Register',
+        subtitle: `As of ${formatPdfDate(getTodayDateString())}  |  2W Rate: ${formatPdfCurrency(billingSettings.parking2WRate)}/mo (4W Data Only)`,
+        orientation: 'landscape',
+        summary: [
+          { label: 'Flats Listed', value: `${parkingReportData.length}` },
+          { label: 'Active 2W Stickers', value: `${active2WCount}` },
+          { label: '4W Vehicles (Data)', value: `${recorded4WCount}` },
+          { label: 'Monthly 2W Billing', value: formatPdfCurrency(monthly2WTotal) },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: '#', width: 10, align: 'center' },
+              { header: 'Flat', width: 18 },
+              { header: 'Owner Name', width: 46 },
+              { header: 'Occupancy / Tenant', width: 44 },
+              { header: '2W Sticker', width: 22, align: 'center' },
+              { header: '2W Vehicle No.', width: 40 },
+              { header: '4W Sticker', width: 22, align: 'center' },
+              { header: '4W Vehicle No.', width: 40 },
+              { header: '2W Fee/Mo', width: 22, align: 'right' },
+            ],
+            rows: parkingReportData.map((r, idx) => [
+              idx + 1,
+              r.flatNumber,
+              r.ownerName || '-',
+              r.isRented ? `Tenant: ${r.tenantName || 'Yes'}` : 'Owner',
+              r.parking2WStickerNo ? `${r.parking2WStickerNo}${r.parking2WActive ? '' : ' (Off)'}` : '-',
+              r.vehicle2WNumbers || '-',
+              r.parking4WStickerNo || '-',
+              r.vehicle4WNumbers || '-',
+              r.monthlyFee > 0 ? formatPdfCurrency(r.monthlyFee) : '-',
+            ]),
+            foot:
+              parkingReportData.length > 0
+                ? [['', `${parkingReportData.length}`, 'TOTAL', '', `${active2WCount} Active`, '', `${recorded4WCount} 4W`, '', formatPdfCurrency(monthly2WTotal)]]
+                : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
     if (activeTab === 'BILLING') {
-      const formattedMonth = new Date(billingMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const formattedMonth = formatMonthLabel(billingMonth, { month: 'long' });
+      const invoiceStart = billingSettings.invoiceStartMonth || '2027-01';
+      if (billingMonth >= invoiceStart) {
+        exportConsolidatedDemandPDF({
+          monthStr: billingMonth,
+          monthLabel: formattedMonth,
+          rows: billingData.map((f) => ({
+            flatNumber: f.flatNumber,
+            ownerName: f.ownerName || '-',
+            invoiceNo: f.invoiceNo || '-',
+            isRented: f.isRentedForBill,
+            maintenanceAmount: f.maintenanceAmount,
+            parking2WAmount: f.parking2WAmount,
+            paidAmount: f.paidCredit,
+            previousArrears: f.previousArrears,
+            currentDue: f.currentMonthDue,
+            totalPayable: f.totalPayable,
+            statusLabel: f.invoiceStatus,
+          })),
+        });
+        return;
+      }
+
       const totalInvoiced = billingData.reduce((acc, f) => acc + f.currentMonthDue, 0);
       const totalArrears = billingData.reduce((acc, f) => acc + f.previousArrears, 0);
       const grandTotalDue = billingData.reduce((acc, f) => acc + f.totalPayable, 0);
@@ -463,7 +945,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     }
 
     if (activeTab === 'ADVANCE') {
-      const formattedMonth = new Date(advanceMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const formattedMonth = formatMonthLabel(advanceMonth, { month: 'long' });
       exportVectorPDF({
         filename: `Advance_Payments_${advanceMonth}.pdf`,
         title: 'Advance Payments Report',
@@ -500,7 +982,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     }
 
     if (activeTab === 'BANK_TRANSFER') {
-      const monthLabel = new Date(bankTransferMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const monthLabel = formatMonthLabel(bankTransferMonth, { month: 'long' });
       const totalBankTransfers = bankTransferData.reduce((sum, t) => sum + t.amount, 0);
 
       exportVectorPDF({
@@ -532,6 +1014,82 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
             foot: bankTransferData.length > 0
               ? [['', '', '', '', `Total Bank Transfers (${bankTransferData.length})`, formatPdfCurrency(totalBankTransfers)]]
               : undefined,
+          },
+        ],
+      });
+      return;
+    }
+
+    if (activeTab === 'STATEMENT') {
+      if (!selectedStatementFlat) return;
+      const occupancyLabel = selectedStatementFlat.isRented ? 'On Rental' : 'Owned';
+      const infoGrid = [
+        { label: 'Flat Number', value: selectedStatementFlat.flatNumber },
+        { label: 'Occupancy Status', value: occupancyLabel },
+        { label: 'Flat Owner Name', value: selectedStatementFlat.ownerName || '-' },
+        { label: 'Owner Mobile', value: selectedStatementFlat.mobile || '-' },
+      ];
+      if (selectedStatementFlat.isRented && selectedStatementFlat.tenantName) {
+        infoGrid.push(
+          { label: 'Tenant Name', value: selectedStatementFlat.tenantName },
+          { label: 'Tenant Mobile', value: selectedStatementFlat.tenantMobile || '-' }
+        );
+      }
+
+      exportVectorPDF({
+        filename: `Statement_${selectedStatementFlat.flatNumber}_${getTodayDateString()}.pdf`,
+        title: 'Flat Payment Statement',
+        subtitle: `Flat ${selectedStatementFlat.flatNumber}  |  ${occupancyLabel}`,
+        infoGrid,
+        summary: [
+          { label: 'Receipts Paid', value: `${statementTransactions.length}` },
+          { label: 'Total Amount Paid', value: formatPdfCurrency(statementTotalPaid) },
+          { label: 'Current Outstanding', value: formatPdfCurrency(statementPendingAmount) },
+        ],
+        sections: [
+          {
+            sectionTitle: 'Transaction History & Paid Receipts',
+            columns: [
+              { header: '#', width: 9, align: 'center' },
+              { header: 'Date', width: 23 },
+              { header: 'Receipt No', width: 20, align: 'center' },
+              { header: 'Transaction Statement' },
+              { header: 'Mode', width: 15, align: 'center' },
+              { header: 'Amount', width: 22, align: 'right' },
+              { header: 'Amount Paid', width: 24, align: 'right' },
+            ],
+            rows: statementTransactions.map((t, idx) => {
+              const payerNote =
+                t.ownerName &&
+                selectedStatementFlat.ownerName &&
+                t.ownerName.trim().toLowerCase() !== selectedStatementFlat.ownerName.trim().toLowerCase()
+                  ? ` (Paid by: ${t.ownerName})`
+                  : '';
+              const particulars = `${t.remarks || 'Maintenance Payment'}${payerNote}`;
+              return [
+                idx + 1,
+                formatPdfDate(t.date),
+                `#${t.receiptNo}`,
+                particulars,
+                t.paymentMode || 'CASH',
+                formatPdfCurrency(t.amount),
+                formatPdfCurrency(t.runningTotal),
+              ];
+            }),
+            foot:
+              statementTransactions.length > 0
+                ? [
+                    [
+                      '',
+                      '',
+                      '',
+                      `Total (${statementTransactions.length} Receipts Paid)`,
+                      '',
+                      formatPdfCurrency(statementTotalPaid),
+                      formatPdfCurrency(statementTotalPaid),
+                    ],
+                  ]
+                : undefined,
           },
         ],
       });
@@ -713,14 +1271,14 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                 <div className="w-16 shrink-0">Flat</div>
                 <div className="flex-1 px-2">Owner / Remarks</div>
                 <div className="w-20 shrink-0 text-right">Amount</div>
-                <div className="w-10 shrink-0 text-center no-print"></div>
+                <div className="w-20 shrink-0 text-center no-print"></div>
              </div>
              
              <div className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-black">
                 {rangeReport.length === 0 ? (
                    <div className="p-12 text-center text-slate-400 dark:text-slate-500 text-sm">No transactions found for this period.</div>
-                ) : rangeReport.map((t) => (
-                  <div key={`${t.receiptNo}-${t.date}-${t.timestamp || t.amount}`} className="flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2">
+                ) : rangeReport.map((t, idx) => (
+                  <div key={t.id || `${t.receiptNo}-${t.flatId}-${t.date}-${idx}`} className="flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2">
                     <div className="w-10 shrink-0 font-mono text-slate-400 dark:text-slate-500 print:text-black">#{t.receiptNo}</div>
                     <div className="w-20 shrink-0 text-slate-500 dark:text-slate-400 print:text-black">{formatShortDate(t.date)}</div>
                     <div className="w-16 shrink-0 font-black text-slate-800 dark:text-white print:text-black">{t.flatNumber}</div>
@@ -741,7 +1299,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                             <Edit2 size={14} />
                           </button>
                         )}
-                        <a href={generateWhatsAppLink(t.mobile, t.receiptNo, t.ownerName, t.flatNumber, t.amount, formatDate(t.date), t.remarks)} target="_blank" rel="noreferrer" className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors">
+                        <a href={generateWhatsAppLink(t.mobile, t.receiptNo, t.ownerName, t.flatNumber, t.amount, formatDate(t.date), t.remarks, t.breakdownText, t.invoiceIds)} target="_blank" rel="noreferrer" className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors">
                             <Share2 size={14} />
                         </a>
                     </div>
@@ -754,7 +1312,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                         Total {rangeReport.length} Receipts Issued
                       </div>
                       <div className="w-20 text-right font-black text-slate-900 dark:text-white print:text-black ml-2">{formatCurrency(rangeTotal)}</div>
-                      <div className="w-10 no-print"></div>
+                      <div className="w-20 no-print"></div>
                    </div>
                 )}
              </div>
@@ -802,7 +1360,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
             </button>
             <div className="text-center">
                 <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest block">Month</span>
-                <span className="font-bold text-slate-800 dark:text-white uppercase">{new Date(unpaidMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</span>
+                <span className="font-bold text-slate-800 dark:text-white uppercase">{formatMonthLabel(unpaidMonth, { month: 'long' })}</span>
             </div>
             <button onClick={handleNextMonth} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
                 <ChevronRight size={20} className="text-slate-600 dark:text-slate-300" />
@@ -812,7 +1370,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
        <div className="hidden print:block text-center mb-6 border-b-2 border-black pb-4">
             <h1 className="text-2xl font-black text-black mb-1 uppercase tracking-tight">CONTINENTAL HEIGHTS B WING</h1>
             <h2 className="text-lg font-bold text-black uppercase">PENDING PAYMENTS</h2>
-            <p className="text-sm text-black">Month: {new Date(unpaidMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</p>
+            <p className="text-sm text-black">Month: {formatMonthLabel(unpaidMonth, { month: 'long' })}</p>
        </div>
 
        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden print:border-black print:rounded-none">
@@ -852,7 +1410,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
           )}
 
           {unpaidFlats.length === 0 && (
-             <div className="p-12 text-center text-slate-400 font-bold italic">Congratulations! No pending payments for {new Date(unpaidMonth + '-01').toLocaleDateString('en-IN', { month: 'long' })}.</div>
+             <div className="p-12 text-center text-slate-400 font-bold italic">Congratulations! No pending payments for {formatMonthLabel(unpaidMonth, { month: 'long', includeYear: false })}.</div>
           )}
         </div>
        </div>
@@ -975,35 +1533,186 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     </div>
   );
 
+   const handleGenerateInvoicesForBillingMonth = () => {
+     if (!refreshState) return;
+     const { newState, createdCount } = generateMonthlyInvoicesForMonth(state, billingMonth);
+     refreshState(newState);
+     setBillingNotice(
+       createdCount > 0
+         ? `Generated ${createdCount} numbered monthly invoice(s) for ${formatMonthLabel(billingMonth, { month: 'long' })} (pre-paid advances automatically credited).`
+         : `All invoices for ${formatMonthLabel(billingMonth, { month: 'long' })} are already generated.`
+     );
+     setTimeout(() => setBillingNotice(null), 5000);
+   };
+
+   const handleOpenInvoiceEdit = (inv: Invoice) => {
+     setEditingInvoice(inv);
+     setEditInvMaint(inv.maintenanceAmount);
+     setEditInvPark(inv.parking2WAmount);
+     setEditInvRented(Boolean(inv.isRented));
+     setEditInvNotes(inv.notes || '');
+   };
+
+   const handleSaveInvoiceEdit = (e: React.FormEvent) => {
+     e.preventDefault();
+     if (!editingInvoice || !refreshState) return;
+     const newState = updateInvoiceRecord(state, editingInvoice.id, {
+       maintenanceAmount: Math.max(0, Number(editInvMaint) || 0),
+       parking2WAmount: Math.max(0, Number(editInvPark) || 0),
+       isRented: editInvRented,
+       notes: editInvNotes.trim(),
+     });
+     refreshState(newState);
+     setBillingNotice(`Updated invoice ${editingInvoice.invoiceNo}.`);
+     setEditingInvoice(null);
+     setTimeout(() => setBillingNotice(null), 4000);
+   };
+
    const renderBillingReport = () => {
-    const formattedMonth = new Date(billingMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
-    
+    const formattedMonth = formatMonthLabel(billingMonth, { month: 'long' });
+    const invoiceStart = billingSettings.invoiceStartMonth || '2027-01';
+    const isModernPeriod = billingMonth >= invoiceStart;
+    const generatedCount = billingData.filter((f) => Boolean(f.invoice)).length;
+    const ungeneratedCount = billingData.length - generatedCount;
+
     const totalInvoiced = billingData.reduce((acc, f) => acc + f.currentMonthDue, 0);
+    const totalParking = billingData.reduce((acc, f) => acc + f.parking2WAmount, 0);
     const totalArrears = billingData.reduce((acc, f) => acc + f.previousArrears, 0);
     const grandTotalDue = billingData.reduce((acc, f) => acc + f.totalPayable, 0);
 
     return (
-      <div className="space-y-6">
-         <div className="flex justify-between items-center no-print">
+      <div className="space-y-5">
+         {editingInvoice && (
+           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm no-print">
+             <form onSubmit={handleSaveInvoiceEdit} className="bg-white dark:bg-slate-900 rounded-2xl p-5 max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+               <div className="flex items-center justify-between">
+                 <div>
+                   <h3 className="text-base font-black text-slate-900 dark:text-white">Edit Unpaid Invoice</h3>
+                   <p className="text-xs font-mono text-indigo-600 dark:text-indigo-400">
+                     {editingInvoice.invoiceNo} • Flat {editingInvoice.flatNumber}
+                   </p>
+                 </div>
+                 <button type="button" onClick={() => setEditingInvoice(null)} className="text-slate-400 hover:text-slate-600">
+                   <X size={18} />
+                 </button>
+               </div>
+
+               <div className="space-y-3 text-xs">
+                 <div>
+                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Maintenance Amount (₹)</label>
+                   <input
+                     type="number"
+                     min={0}
+                     value={editInvMaint}
+                     onChange={(e) => setEditInvMaint(Number(e.target.value))}
+                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                   />
+                 </div>
+
+                 <div>
+                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">2-Wheeler Parking Charge (₹)</label>
+                   <input
+                     type="number"
+                     min={0}
+                     value={editInvPark}
+                     onChange={(e) => setEditInvPark(Number(e.target.value))}
+                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                   />
+                 </div>
+
+                 <label className="flex items-center space-x-2 cursor-pointer pt-1">
+                   <input
+                     type="checkbox"
+                     checked={editInvRented}
+                     onChange={(e) => {
+                       const nextRented = e.target.checked;
+                       setEditInvRented(nextRented);
+                       if (editInvMaint === 2500 || editInvMaint === 2800) {
+                         setEditInvMaint(nextRented ? 2800 : 2500);
+                       }
+                     }}
+                     className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                   />
+                   <span className="font-semibold text-slate-700 dark:text-slate-300">Rented Flat (₹2,800 base rate)</span>
+                 </label>
+
+                 <div>
+                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Note (Optional)</label>
+                   <input
+                     type="text"
+                     value={editInvNotes}
+                     onChange={(e) => setEditInvNotes(e.target.value)}
+                     placeholder="e.g. Sticker stopped mid-month"
+                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
+                   />
+                 </div>
+
+                 <div className="bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl flex justify-between font-bold text-slate-700 dark:text-slate-200">
+                   <span>New Total (Paid: ₹{editingInvoice.paidAmount || 0})</span>
+                   <span>₹{(Math.max(0, Number(editInvMaint) || 0) + Math.max(0, Number(editInvPark) || 0)).toLocaleString('en-IN')}</span>
+                 </div>
+               </div>
+
+               <div className="flex space-x-2 pt-1">
+                 <button type="button" onClick={() => setEditingInvoice(null)} className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl font-bold text-xs">
+                   Cancel
+                 </button>
+                 <button type="submit" className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs">
+                   Save Invoice
+                 </button>
+               </div>
+             </form>
+           </div>
+         )}
+
+         <div className="flex flex-wrap justify-between items-center gap-2 no-print">
           <div>
               <h2 className="text-lg font-bold text-slate-800 dark:text-white">Demand Notice & Invoices</h2>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">Auto Monthly Invoicing (1st of Every Month)</p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">
+                {isModernPeriod ? `Numbered Invoices + 2W Parking (From ${formatMonthLabel(invoiceStart, { month: 'short' })})` : 'Pre-2027 Legacy View (Unchanged)'}
+              </p>
           </div>
-          <button onClick={handleDownload} className="flex items-center space-x-2 text-white bg-blue-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 shadow-md transition-colors">
-              <Download size={14} />
-              <span className="hidden sm:inline">Export PDF</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {isModernPeriod && ungeneratedCount > 0 && refreshState && (
+              <button
+                onClick={handleGenerateInvoicesForBillingMonth}
+                className="flex items-center space-x-1.5 text-white bg-emerald-600 px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-emerald-700 shadow-md transition-colors"
+              >
+                <PlusCircle size={14} />
+                <span>Generate Invoices ({ungeneratedCount})</span>
+              </button>
+            )}
+            <button onClick={handleDownload} className="flex items-center space-x-1.5 text-white bg-blue-600 px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 shadow-md transition-colors">
+                <Download size={14} />
+                <span>{isModernPeriod ? 'All Flats PDF' : 'Export PDF'}</span>
+            </button>
+          </div>
          </div>
+
+         {billingNotice && (
+           <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 no-print">
+             <CheckCircle2 size={16} className="shrink-0" />
+             <span>{billingNotice}</span>
+           </div>
+         )}
 
          {/* Monthly Rates Banner */}
          <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs no-print">
-            <div className="flex items-center space-x-2">
-              <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-              <span className="font-bold text-slate-800 dark:text-slate-200">Invoice Rate Rule:</span>
-              <span className="bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800 font-semibold text-blue-700 dark:text-blue-300">Owner Staying: ₹2,500/mo</span>
-              <span className="bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 font-semibold text-amber-700 dark:text-amber-300">Rented Flat: ₹2,800/mo</span>
+            <div className="flex items-center flex-wrap gap-2">
+              <span className="font-bold text-slate-800 dark:text-slate-200">Rate Rules:</span>
+              <span className="bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800 font-semibold text-blue-700 dark:text-blue-300">Owner: ₹2,500/mo</span>
+              <span className="bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 font-semibold text-amber-700 dark:text-amber-300">Rented: ₹2,800/mo</span>
+              <span className="bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800 font-semibold text-indigo-700 dark:text-indigo-300">2W Parking: ₹{billingSettings.parking2WRate}/mo (from {formatMonthLabel(billingSettings.parking2WEffectiveMonth, { month: 'short' })})</span>
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Generated on 1st • Due by 10th of every month</span>
+            {!isModernPeriod && (
+              <button
+                type="button"
+                onClick={() => setBillingMonth(invoiceStart)}
+                className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+              >
+                Jump to {formatMonthLabel(invoiceStart, { month: 'short' })} &rarr;
+              </button>
+            )}
          </div>
 
          {/* Month Selector for Billing */}
@@ -1014,6 +1723,11 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
               <div className="text-center">
                   <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest block">Invoice Billing Month</span>
                   <span className="font-bold text-slate-800 dark:text-white uppercase">{formattedMonth}</span>
+                  {isModernPeriod && (
+                    <span className="block text-[10px] font-semibold text-slate-500 mt-0.5">
+                      {generatedCount}/{billingData.length} Numbered Invoices Generated
+                    </span>
+                  )}
               </div>
               <button onClick={handleNextBillingMonth} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
                   <ChevronRight size={20} className="text-slate-600 dark:text-slate-300" />
@@ -1021,11 +1735,17 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
          </div>
 
          {/* Summary Cards */}
-         <div className="grid grid-cols-3 gap-3 no-print">
+         <div className={`grid ${isModernPeriod ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'} gap-3 no-print`}>
             <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
-              <p className="text-[10px] uppercase font-bold text-slate-400">Current Month</p>
+              <p className="text-[10px] uppercase font-bold text-slate-400">Net Current Due</p>
               <p className="text-base font-black text-slate-800 dark:text-white mt-0.5">{formatCurrency(totalInvoiced)}</p>
             </div>
+            {isModernPeriod && (
+              <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <p className="text-[10px] uppercase font-bold text-indigo-500">2W Parking</p>
+                <p className="text-base font-black text-indigo-600 dark:text-indigo-400 mt-0.5">{formatCurrency(totalParking)}</p>
+              </div>
+            )}
             <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
               <p className="text-[10px] uppercase font-bold text-slate-400">Past Arrears</p>
               <p className="text-base font-black text-red-600 dark:text-red-400 mt-0.5">{formatCurrency(totalArrears)}</p>
@@ -1046,22 +1766,46 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-900 dark:bg-slate-800 text-white text-[10px] font-black uppercase tracking-widest print:bg-slate-100 print:text-black">
-                <th className="py-3 px-4 w-20 text-left">Flat</th>
-                <th className="py-3 px-4 text-left">Owner / Resident</th>
-                <th className="py-3 px-4 w-28 text-left">Status</th>
-                <th className="py-3 px-4 w-28 text-right">Arrears</th>
-                <th className="py-3 px-4 w-28 text-right">Current</th>
-                <th className="py-3 px-4 w-32 text-right">Total Due</th>
-                <th className="py-3 px-4 w-12 text-center no-print">WhatsApp</th>
+                <th className="py-3 px-3 w-20 text-left">Flat</th>
+                {isModernPeriod && <th className="py-3 px-3 text-left">Invoice No.</th>}
+                <th className="py-3 px-3 text-left">Owner / Resident</th>
+                <th className="py-3 px-3 text-left">Status</th>
+                {isModernPeriod && <th className="py-3 px-3 text-right">Maint.</th>}
+                {isModernPeriod && <th className="py-3 px-3 text-right">2W Park</th>}
+                {isModernPeriod && <th className="py-3 px-3 text-right">Paid/Cr.</th>}
+                <th className="py-3 px-3 text-right">Arrears</th>
+                <th className="py-3 px-3 text-right">Current Due</th>
+                <th className="py-3 px-3 text-right">Total Due</th>
+                <th className="py-3 px-3 text-center no-print">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-black">
               {billingData.map(flat => (
                 <tr key={flat.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                  <td className="py-3 px-4 font-black text-slate-800 dark:text-white print:text-black">{flat.flatNumber}</td>
-                  <td className="py-3 px-4 font-medium text-slate-600 dark:text-slate-300 print:text-black">{flat.ownerName || '-'}</td>
-                  <td className="py-3 px-4">
-                    {flat.isRented ? (
+                  <td className="py-3 px-3 font-black text-slate-800 dark:text-white print:text-black">{flat.flatNumber}</td>
+                  {isModernPeriod && (
+                    <td className="py-3 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                      {flat.invoiceNo ? (
+                        <div>
+                          <div className="font-bold">{flat.invoiceNo}</div>
+                          <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                            flat.invoiceStatus === 'PAID'
+                              ? 'bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300'
+                              : flat.invoiceStatus === 'PARTIAL'
+                              ? 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300'
+                              : 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                          }`}>
+                            {flat.invoiceStatus}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                  )}
+                  <td className="py-3 px-3 font-medium text-slate-600 dark:text-slate-300 print:text-black">{flat.ownerName || '-'}</td>
+                  <td className="py-3 px-3">
+                    {flat.isRentedForBill ? (
                       <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
                         Rented (₹2,800)
                       </span>
@@ -1071,31 +1815,86 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                       </span>
                     )}
                   </td>
-                  <td className={`py-3 px-4 text-right font-mono font-bold ${flat.previousArrears > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-500'} print:text-black`}>
+                  {isModernPeriod && (
+                    <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-slate-300">
+                      {formatCurrency(flat.maintenanceAmount)}
+                    </td>
+                  )}
+                  {isModernPeriod && (
+                    <td className="py-3 px-3 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                      {flat.parking2WAmount > 0 ? formatCurrency(flat.parking2WAmount) : '-'}
+                    </td>
+                  )}
+                  {isModernPeriod && (
+                    <td className="py-3 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                      {flat.paidCredit > 0 ? formatCurrency(flat.paidCredit) : '-'}
+                    </td>
+                  )}
+                  <td className={`py-3 px-3 text-right font-mono font-bold ${flat.previousArrears > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-500'} print:text-black`}>
                     {flat.previousArrears > 0 ? formatCurrency(flat.previousArrears) : '-'}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-700 dark:text-slate-300 print:text-black">
+                  <td className="py-3 px-3 text-right font-mono font-bold text-slate-700 dark:text-slate-300 print:text-black">
                     {flat.isBillingMonthPaid ? (
                       <span className="text-green-600 dark:text-green-400 font-bold">Paid</span>
                     ) : (
                       formatCurrency(flat.currentMonthDue)
                     )}
                   </td>
-                  <td className="py-3 px-4 text-right font-black text-slate-900 dark:text-white print:text-black">
+                  <td className="py-3 px-3 text-right font-black text-slate-900 dark:text-white print:text-black">
                     {formatCurrency(flat.totalPayable)}
                   </td>
-                  <td className="py-3 px-4 text-center no-print">
-                    {flat.mobile && (
-                      <a 
-                        href={generateSmartBillLink(flat.mobile, flat.ownerName, flat.flatNumber, formattedMonth, flat.currentMonthDue, flat.previousArrears, flat.totalPayable, flat.breakdown, flat.isRented)} 
-                        target="_blank" 
-                        rel="noreferrer" 
-                        className="inline-flex items-center justify-center text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors" 
-                        title="Send Invoice via WhatsApp"
-                      >
-                        <MessageCircle size={18} />
-                      </a>
-                    )}
+                  <td className="py-3 px-3 text-center no-print">
+                    <div className="flex items-center justify-center gap-1">
+                      {flat.invoice && flat.invoice.status !== 'PAID' && refreshState && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenInvoiceEdit(flat.invoice!)}
+                          className="text-indigo-600 dark:text-indigo-400 p-1.5 hover:bg-indigo-100 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
+                          title="Edit Unpaid Invoice"
+                        >
+                          <Edit2 size={15} />
+                        </button>
+                      )}
+                      {isModernPeriod && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportIndividualDemandPDF({
+                              invoiceNo: flat.invoiceNo || undefined,
+                              monthStr: billingMonth,
+                              monthLabel: formattedMonth,
+                              issueDate: flat.invoice?.issueDate,
+                              dueDate: flat.invoice?.dueDate,
+                              flatNumber: flat.flatNumber,
+                              ownerName: flat.ownerName || '-',
+                              isRented: flat.isRentedForBill,
+                              maintenanceAmount: flat.maintenanceAmount,
+                              parking2WAmount: flat.parking2WAmount,
+                              paidAmount: flat.paidCredit,
+                              previousArrears: flat.previousArrears,
+                              breakdown: flat.breakdown,
+                              totalPayable: flat.totalPayable,
+                              notes: flat.invoice?.notes,
+                            })
+                          }
+                          className="text-blue-600 dark:text-blue-400 p-1.5 hover:bg-blue-100 dark:hover:bg-blue-900/30 rounded-lg transition-colors"
+                          title="Download Individual Demand PDF"
+                        >
+                          <FileText size={16} />
+                        </button>
+                      )}
+                      {flat.mobile && (
+                        <a 
+                          href={generateSmartBillLink(flat.mobile, flat.ownerName, flat.flatNumber, formattedMonth, flat.currentMonthDue, flat.previousArrears, flat.totalPayable, flat.breakdown, flat.isRentedForBill, flat.parking2WAmount, flat.invoiceNo || undefined)} 
+                          target="_blank" 
+                          rel="noreferrer" 
+                          className="inline-flex items-center justify-center text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors" 
+                          title="Send Invoice via WhatsApp"
+                        >
+                          <MessageCircle size={16} />
+                        </a>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -1111,8 +1910,273 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
     );
   };
 
+  const renderParkingReport = () => {
+    const active2W = parkingReportData.filter((r) => r.parking2WActive).length;
+    const total4W = parkingReportData.filter((r) => r.has4WData).length;
+    const dupCount = parkingReportData.filter((r) => r.dup2W || r.dup4W).length;
+    const monthly2WRevenue = parkingReportData.reduce((s, r) => s + r.monthlyFee, 0);
+
+    return (
+      <div className="space-y-5">
+        <div className="flex justify-between items-center no-print">
+          <div>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-white">Parking Register & Sticker Report</h2>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">
+              2-Wheeler Billed (₹{billingSettings.parking2WRate}/mo) • 4-Wheeler Data Only
+            </p>
+          </div>
+          <button
+            onClick={handleDownload}
+            className="flex items-center space-x-2 text-white bg-blue-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 shadow-md transition-colors"
+          >
+            <Download size={14} />
+            <span>Export PDF</span>
+          </button>
+        </div>
+
+        {/* Summary Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 no-print">
+          <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+            <p className="text-[10px] uppercase font-bold text-slate-400">Flats Listed</p>
+            <p className="text-lg font-black text-slate-800 dark:text-white">{parkingReportData.length}</p>
+          </div>
+          <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+            <p className="text-[10px] uppercase font-bold text-indigo-500">Active 2W Stickers</p>
+            <p className="text-lg font-black text-indigo-600 dark:text-indigo-400">{active2W}</p>
+          </div>
+          <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+            <p className="text-[10px] uppercase font-bold text-slate-400">4W Recorded</p>
+            <p className="text-lg font-black text-slate-800 dark:text-white">{total4W}</p>
+          </div>
+          <div className="bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+            <p className="text-[10px] uppercase font-bold text-emerald-500">Est. Monthly 2W Fee</p>
+            <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">{formatCurrency(monthly2WRevenue)}</p>
+          </div>
+        </div>
+
+        {/* Filter & Search */}
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3 no-print">
+          <div className="relative">
+            <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
+            <input
+              type="text"
+              placeholder="Search flat, owner, tenant, sticker #, or vehicle number..."
+              value={parkingSearch}
+              onChange={(e) => setParkingSearch(e.target.value)}
+              className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {([
+              ['ALL_REGISTERED', 'Active / Vehicles'],
+              ['2W_ACTIVE', '2W Billed Active'],
+              ['4W_RECORDED', '4W Recorded (Data)'],
+              ['DUPLICATES', `Duplicates${dupCount > 0 ? ` (${dupCount})` : ''}`],
+              ['ALL_FLATS', `All ${state.flats.length} Serials (001-${String(state.flats.length).padStart(3, '0')})`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setParkingFilter(key)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  parkingFilter === key
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Table */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-x-auto print:border-black print:rounded-none">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-900 dark:bg-slate-800 text-white text-[10px] font-black uppercase tracking-widest">
+                <th className="py-3 px-3 text-left">Flat</th>
+                <th className="py-3 px-3 text-left">Owner Name</th>
+                <th className="py-3 px-3 text-left">Occupancy / Tenant</th>
+                <th className="py-3 px-3 text-left">2W Sticker</th>
+                <th className="py-3 px-3 text-left">2W Vehicle No.</th>
+                <th className="py-3 px-3 text-left">4W Sticker &amp; Vehicle No.</th>
+                <th className="py-3 px-3 text-right">Monthly 2W</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {parkingReportData.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-10 text-center text-slate-400 italic">
+                    No parking records match this filter.
+                  </td>
+                </tr>
+              ) : (
+                parkingReportData.map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                    <td className="py-3 px-3 font-black text-slate-900 dark:text-white">{r.flatNumber}</td>
+                    <td className="py-3 px-3 font-medium text-slate-700 dark:text-slate-300">{r.ownerName || '-'}</td>
+                    <td className="py-3 px-3">
+                      {r.isRented ? (
+                        <div>
+                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                            Tenant
+                          </span>
+                          {r.tenantName && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">{r.tenantName}</p>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300">
+                          Owner
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 font-mono font-bold">
+                      {r.parking2WStickerNo ? (
+                        <span className={r.dup2W ? 'text-red-600 dark:text-red-400 inline-flex items-center gap-1' : 'text-slate-900 dark:text-white'}>
+                          {r.dup2W && <AlertTriangle size={12} />}
+                          {r.parking2WStickerNo}
+                          {!r.parking2WActive && <span className="text-[10px] font-normal text-slate-400"> (Inactive)</span>}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-slate-700 dark:text-slate-300 font-mono text-[11px]">
+                      {r.vehicle2WNumbers || '-'}
+                    </td>
+                    <td className="py-3 px-3 text-slate-600 dark:text-slate-400 text-[11px]">
+                      {r.parking4WStickerNo && (
+                        <span className={`font-mono font-bold mr-1.5 ${r.dup4W ? 'text-red-600' : 'text-slate-800 dark:text-slate-200'}`}>
+                          #{r.parking4WStickerNo}
+                        </span>
+                      )}
+                      <span>{r.vehicle4WNumbers || (r.parking4WStickerNo ? '' : '-')}</span>
+                    </td>
+                    <td className="py-3 px-3 text-right font-black text-emerald-600 dark:text-emerald-400">
+                      {r.monthlyFee > 0 ? formatCurrency(r.monthlyFee) : '-'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  };
+
+  const renderDailyCashReport = () => {
+    const totalCash = dailyCashSummary.reduce((s, r) => s + r.cashAmount, 0);
+    const totalCashReceipts = dailyCashSummary.reduce((s, r) => s + r.cashCount, 0);
+
+    return (
+      <div className="space-y-5">
+        <div className="flex justify-between items-center no-print">
+          <div>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-white">Daily Cash Summary Report</h2>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">
+              Date-wise Cash Receipts &amp; Totals
+            </p>
+          </div>
+          <button
+            onClick={handleDownload}
+            className="flex items-center space-x-2 text-white bg-blue-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 shadow-md transition-colors"
+          >
+            <Download size={14} />
+            <span>Export PDF</span>
+          </button>
+        </div>
+
+        {/* Date Pickers + Totals */}
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm no-print space-y-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black mb-1.5 block ml-1">From Date</label>
+              <input
+                type="date"
+                value={cashFromDate}
+                onChange={(e) => setCashFromDate(e.target.value)}
+                className="w-full font-bold text-slate-800 dark:text-white bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black mb-1.5 block ml-1">To Date</label>
+              <input
+                type="date"
+                value={cashToDate}
+                onChange={(e) => setCashToDate(e.target.value)}
+                className="w-full font-bold text-slate-800 dark:text-white bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-3">
+            <div>
+              <span className="text-[10px] text-slate-400 font-bold uppercase block tracking-widest">Cash Days</span>
+              <span className="text-lg font-black text-slate-800 dark:text-white">{dailyCashSummary.length}</span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-400 font-bold uppercase block tracking-widest">Cash Receipts</span>
+              <span className="text-lg font-black text-slate-800 dark:text-white">{totalCashReceipts}</span>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] text-slate-400 font-bold uppercase block tracking-widest">Total Cash Collected</span>
+              <span className="text-xl font-black text-emerald-600 dark:text-emerald-400">{formatCurrency(totalCash)}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Date-wise Table */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-900 dark:bg-slate-800 text-white text-[10px] font-black uppercase tracking-widest">
+                <th className="py-3 px-4 text-left">Date</th>
+                <th className="py-3 px-4 text-center">Cash Receipts</th>
+                <th className="py-3 px-4 text-left">Receipt Range</th>
+                <th className="py-3 px-4 text-right">Cash Collected</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {dailyCashSummary.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="p-10 text-center text-slate-400 italic">
+                    No cash collections found in this date range.
+                  </td>
+                </tr>
+              ) : (
+                dailyCashSummary.map((row) => (
+                  <tr key={row.date} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                    <td className="py-3 px-4 font-bold text-slate-800 dark:text-white whitespace-nowrap">{formatDate(row.date)}</td>
+                    <td className="py-3 px-4 text-center font-bold text-slate-700 dark:text-slate-300">{row.cashCount}</td>
+                    <td className="py-3 px-4 font-mono text-slate-500 dark:text-slate-400">{row.receiptRange}</td>
+                    <td className="py-3 px-4 text-right font-black text-emerald-600 dark:text-emerald-400">
+                      {formatCurrency(row.cashAmount)}
+                    </td>
+                  </tr>
+                ))
+              )}
+              {dailyCashSummary.length > 0 && (
+                <tr className="bg-slate-50 dark:bg-slate-800/50 font-black">
+                  <td className="py-3 px-4 uppercase text-[10px] tracking-widest text-slate-500">Grand Total</td>
+                  <td className="py-3 px-4 text-center text-slate-800 dark:text-white">{totalCashReceipts}</td>
+                  <td className="py-3 px-4 text-slate-500">{dailyCashSummary.length} Day(s)</td>
+                  <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400 text-sm">
+                    {formatCurrency(totalCash)}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  };
+
   const renderAdvanceReport = () => {
-    const formattedMonth = new Date(advanceMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    const formattedMonth = formatMonthLabel(advanceMonth, { month: 'long' });
 
     return (
       <div className="space-y-6">
@@ -1184,8 +2248,8 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                   </td>
                 </tr>
               ) : (
-                advanceReport.map((item) => (
-                  <tr key={item.transaction.id || `${item.transaction.receiptNo}-${item.transaction.date}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                advanceReport.map((item, idx) => (
+                  <tr key={item.transaction.id || `${item.transaction.receiptNo}-${item.transaction.flatId}-${item.transaction.date}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
                     <td className="py-3 px-4 font-mono text-slate-400 dark:text-slate-500 print:text-black">#{item.transaction.receiptNo}</td>
                     <td className="py-3 px-4 font-black text-slate-800 dark:text-white print:text-black">{item.flatNumber}</td>
                     <td className="py-3 px-4 font-medium text-slate-700 dark:text-slate-300 print:text-black">{item.ownerName}</td>
@@ -1199,7 +2263,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                     <td className="py-3 px-4 text-center no-print">
                       {item.mobile && (
                         <a 
-                          href={generateWhatsAppLink(item.mobile, item.transaction.receiptNo, item.ownerName, item.flatNumber, item.transaction.amount, formatDate(item.paymentDate), item.transaction.remarks)} 
+                          href={generateWhatsAppLink(item.mobile, item.transaction.receiptNo, item.ownerName, item.flatNumber, item.transaction.amount, formatDate(item.paymentDate), item.transaction.remarks, item.transaction.breakdownText, item.transaction.invoiceIds)} 
                           target="_blank" 
                           rel="noreferrer" 
                           className="inline-flex items-center justify-center text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors"
@@ -1236,40 +2300,18 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
   };
 
   const renderOutstandingReport = () => {
-    let totalOutstanding = 0;
-    
-    const outstandingData = state.flats.map(flat => {
-      const flatOutstanding = state.outstandingBalances?.filter((ob) => ob.flatId === flat.id) || [];
-      
-      const breakdown = flatOutstanding.map((ob) => {
-        const [yearStr, monthStr] = ob.month.split('-');
-        const year = parseInt(yearStr, 10);
-        const monthIndex = parseInt(monthStr, 10) - 1;
-        const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-        return {
-          monthName: MONTHS_LONG[monthIndex],
-          amount: ob.amount,
-          year: year
-        };
-      });
-      
-      const arrears = flatOutstanding.reduce((sum, ob) => sum + ob.amount, 0);
-      
-      return {
-        ...flat,
-        arrears,
-        breakdown
-      };
-    }).filter(f => f.arrears > 0).sort((a, b) => b.arrears - a.arrears);
+    const outstandingData = outstandingReportData;
+    const totalOutstanding = outstandingData.reduce((sum, f) => sum + f.arrears, 0);
+    const hasFilters = Boolean(outstandingSearch.trim() || outstandingFromDate || outstandingToDate);
 
-    totalOutstanding = outstandingData.reduce((sum, f) => sum + f.arrears, 0);
-    
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
          <div className="flex justify-between items-center no-print">
           <div>
               <h2 className="text-lg font-bold text-slate-800 dark:text-white">Consolidated Outstanding</h2>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">All Arrears</p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">
+                {outstandingData.length} {outstandingData.length === 1 ? 'Flat' : 'Flats'} Pending
+              </p>
           </div>
           <button onClick={handleDownload} className="flex items-center space-x-2 text-white bg-blue-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-blue-700 shadow-md transition-colors">
               <Download size={14} />
@@ -1282,17 +2324,84 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
               <h2 className="text-lg font-bold text-black uppercase">CONSOLIDATED OUTSTANDING</h2>
               <p className="text-sm text-black">As of: {new Date().toLocaleDateString('en-IN')}</p>
          </div>
+
+         {/* Search & Date Range Filters */}
+         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3 no-print">
+            <div className="relative">
+              <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
+              <input
+                type="text"
+                placeholder="Search flat number or owner name..."
+                value={outstandingSearch}
+                onChange={(e) => setOutstandingSearch(e.target.value)}
+                className="w-full pl-9 pr-9 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-slate-400"
+              />
+              {outstandingSearch && (
+                <button
+                  type="button"
+                  onClick={() => setOutstandingSearch('')}
+                  className="absolute right-2.5 top-2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  title="Clear search"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
+              <div className="flex-1">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 block">From Date</label>
+                <input
+                  type="date"
+                  value={outstandingFromDate}
+                  onChange={(e) => setOutstandingFromDate(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div className="flex-1">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 block">To Date</label>
+                <input
+                  type="date"
+                  value={outstandingToDate}
+                  onChange={(e) => setOutstandingToDate(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOutstandingSearch('');
+                    setOutstandingFromDate('');
+                    setOutstandingToDate('');
+                  }}
+                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold transition-colors shrink-0"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
+         </div>
          
-         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between no-print mb-4">
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest">Total Outstanding</span>
+         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between no-print">
+            <div>
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest block">
+                {hasFilters ? 'Filtered Outstanding' : 'Total Outstanding'}
+              </span>
+              {hasFilters && (
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                  {outstandingData.length} matching {outstandingData.length === 1 ? 'flat' : 'flats'}
+                </span>
+              )}
+            </div>
             <span className="text-xl font-black text-red-600 dark:text-red-400">{formatCurrency(totalOutstanding)}</span>
          </div>
 
          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden print:border-black print:rounded-none">
           <div className="flex items-center bg-slate-900 dark:bg-slate-800 p-4 border-b border-slate-200 dark:border-slate-800 text-[10px] font-black text-white uppercase tracking-widest print:bg-slate-100 print:text-black">
              <div className="w-16 shrink-0">Flat</div>
-             <div className="flex-1 px-2">Owner</div>
-             <div className="w-32 shrink-0 text-right">Outstanding</div>
+             <div className="flex-1 px-2">Owner &amp; Pending Months</div>
+             <div className="w-28 shrink-0 text-right">Outstanding</div>
              <div className="w-10 shrink-0 text-center no-print"></div>
           </div>
 
@@ -1300,8 +2409,13 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
             {outstandingData.map(flat => (
               <div key={flat.id} className="flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2">
                  <div className="w-16 shrink-0 font-black text-slate-800 dark:text-white print:text-black">{flat.flatNumber}</div>
-                 <div className="flex-1 px-2 break-words text-slate-600 dark:text-slate-300 print:text-black font-medium">{flat.ownerName || '-'}</div>
-                 <div className="w-32 shrink-0 text-right font-black text-red-600 dark:text-red-400 print:text-black">
+                 <div className="flex-1 px-2 min-w-0">
+                    <div className="break-words text-slate-700 dark:text-slate-200 print:text-black font-semibold">{flat.ownerName || '-'}</div>
+                    {flat.monthsText && (
+                      <div className="text-[10px] text-slate-400 dark:text-slate-400 print:text-black mt-0.5 break-words">{flat.monthsText}</div>
+                    )}
+                 </div>
+                 <div className="w-28 shrink-0 text-right font-black text-red-600 dark:text-red-400 print:text-black">
                     {formatCurrency(flat.arrears)}
                  </div>
                  <div className="w-10 shrink-0 flex justify-center no-print">
@@ -1320,12 +2434,16 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
               </div>
             ))}
             {outstandingData.length === 0 && (
-              <div className="p-12 text-center text-slate-400 dark:text-slate-500 font-bold italic">No outstanding payments found.</div>
+              <div className="p-12 text-center text-slate-400 dark:text-slate-500 font-bold italic">
+                {hasFilters ? 'No outstanding balances match your search/date filter.' : 'No outstanding payments found.'}
+              </div>
             )}
             
             <div className="flex items-center p-4 bg-slate-50 dark:bg-slate-800/50 print:bg-slate-100">
-                <div className="flex-1 text-right font-black uppercase text-[10px] tracking-widest text-slate-500 dark:text-slate-400 print:text-black">Total Outstanding</div>
-                <div className="w-32 text-right font-black text-red-600 dark:text-red-400 print:text-black ml-2">{formatCurrency(totalOutstanding)}</div>
+                <div className="flex-1 text-right font-black uppercase text-[10px] tracking-widest text-slate-500 dark:text-slate-400 print:text-black">
+                  {hasFilters ? 'Filtered Total' : 'Total Outstanding'}
+                </div>
+                <div className="w-28 text-right font-black text-red-600 dark:text-red-400 print:text-black ml-2">{formatCurrency(totalOutstanding)}</div>
                 <div className="w-10 no-print"></div>
             </div>
           </div>
@@ -1387,7 +2505,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                  <div className="w-10 shrink-0 flex justify-center no-print">
                      {flat.mobile && (
                        <a 
-                          href={`https://wa.me/${flat.mobile}`} 
+                          href={getWhatsAppChatUrl(flat.mobile)} 
                           target="_blank" 
                           rel="noreferrer" 
                           className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors" 
@@ -1437,7 +2555,7 @@ const renderBankTransferReport = () => {
                 Bank Transfer Report
               </h2>
               <p className="text-sm text-black font-medium">
-                Month: {new Date(bankTransferMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}
+                Month: {formatMonthLabel(bankTransferMonth, { month: 'long' })}
               </p>
           </div>
 
@@ -1448,7 +2566,7 @@ const renderBankTransferReport = () => {
               </button>
               <div className="text-center">
                   <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest block">Month</span>
-                  <span className="font-bold text-slate-800 dark:text-white uppercase">{new Date(bankTransferMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</span>
+                  <span className="font-bold text-slate-800 dark:text-white uppercase">{formatMonthLabel(bankTransferMonth, { month: 'long' })}</span>
               </div>
               <button onClick={handleNextBankTransferMonth} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
                   <ChevronRight size={20} className="text-slate-600 dark:text-slate-300" />
@@ -1472,8 +2590,8 @@ const renderBankTransferReport = () => {
                <div className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-black">
                   {bankTransferData.length === 0 ? (
                      <div className="p-12 text-center text-slate-400 dark:text-slate-500 text-sm font-medium">No bank transfers found for this month.</div>
-                  ) : bankTransferData.map((t) => (
-                    <div key={`${t.receiptNo}-${t.date}-${t.timestamp || t.amount}`} className="flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2 cursor-pointer" onClick={() => onEditTransaction && onEditTransaction(t)}>
+                  ) : bankTransferData.map((t, idx) => (
+                    <div key={t.id || `${t.receiptNo}-${t.flatId}-${t.date}-${idx}`} className="flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2 cursor-pointer" onClick={() => onEditTransaction && onEditTransaction(t)}>
                       <div className="w-12 shrink-0 font-mono text-slate-400 dark:text-slate-500 print:text-black">#{t.receiptNo}</div>
                       <div className="w-20 shrink-0 text-slate-500 dark:text-slate-400 print:text-black">{formatShortDate(t.date)}</div>
                       <div className="w-16 shrink-0 font-black text-slate-800 dark:text-white print:text-black">{t.flatNumber}</div>
@@ -1502,6 +2620,344 @@ const renderBankTransferReport = () => {
     );
   };
 
+  const renderStatementReport = () => (
+    <div className="space-y-5">
+      <div className="flex justify-between items-center no-print">
+        <div>
+          <h2 className="text-lg font-bold text-slate-800 dark:text-white">Flat Payment Statement</h2>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-black tracking-widest">
+            Search Flat Receipt History & Ledger
+          </p>
+        </div>
+        <button
+          onClick={handleDownload}
+          disabled={!selectedStatementFlat}
+          className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold shadow-md transition-colors ${
+            selectedStatementFlat
+              ? 'text-white bg-blue-600 hover:bg-blue-700'
+              : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed shadow-none'
+          }`}
+        >
+          <Download size={14} />
+          <span>Export PDF</span>
+        </button>
+      </div>
+
+      {/* PRINT HEADER */}
+      {selectedStatementFlat && (
+        <div className="hidden print:block text-center mb-6 border-b-2 border-black pb-4">
+          <h1 className="text-2xl font-black text-black mb-1 uppercase tracking-tight">CONTINENTAL HEIGHTS B WING</h1>
+          <h2 className="text-lg font-bold text-black uppercase">FLAT PAYMENT STATEMENT</h2>
+          <p className="text-sm text-black font-medium">
+            Flat {selectedStatementFlat.flatNumber} — {selectedStatementFlat.ownerName} ({selectedStatementFlat.isRented ? 'On Rental' : 'Owned'})
+          </p>
+        </div>
+      )}
+
+      {/* SEARCH BAR */}
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm no-print space-y-3">
+        <form onSubmit={handleStatementSearch} className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="absolute left-3.5 top-3 text-slate-400" size={16} />
+            <input
+              type="text"
+              placeholder="Enter Flat Number (e.g. B803, B-0803) or Owner Name..."
+              value={statementQuery}
+              onFocus={() => {
+                if (statementQuery.trim() && statementQuery !== selectedStatementFlat?.flatNumber) {
+                  setShowStatementDropdown(true);
+                }
+              }}
+              onBlur={() => setShowStatementDropdown(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setShowStatementDropdown(false);
+              }}
+              onChange={(e) => {
+                setStatementQuery(e.target.value);
+                setStatementSearchError('');
+                setShowStatementDropdown(true);
+              }}
+              className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-slate-400"
+            />
+            {statementQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatementQuery('');
+                  setSelectedStatementFlatId(null);
+                  setStatementMatches([]);
+                  setStatementSearchError('');
+                  setShowStatementDropdown(false);
+                }}
+                className="absolute right-3 top-2.5 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                title="Clear search"
+              >
+                <X size={16} />
+              </button>
+            )}
+
+            {showStatementDropdown && statementSuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-20 max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {statementSuggestions.map((flat) => (
+                  <button
+                    key={flat.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => selectStatementFlat(flat)}
+                    className="w-full px-4 py-2.5 text-left hover:bg-blue-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-black text-slate-900 dark:text-white text-xs mr-2">{flat.flatNumber}</span>
+                      <span className="text-xs text-slate-600 dark:text-slate-300 font-medium truncate">{flat.ownerName}</span>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold ${
+                        flat.isRented
+                          ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                          : 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300'
+                      }`}
+                    >
+                      {flat.isRented ? 'On Rental' : 'Owned'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black uppercase tracking-wider shadow-sm transition-colors flex items-center justify-center gap-2 shrink-0"
+          >
+            <Search size={14} />
+            <span>Search</span>
+          </button>
+        </form>
+
+        {statementSearchError && (
+          <div className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5">
+            {statementSearchError}
+          </div>
+        )}
+
+        {statementMatches.length > 1 && (
+          <div className="space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Multiple flats matched ({statementMatches.length}) — select one:
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {statementMatches.map((flat) => (
+                <button
+                  key={flat.id}
+                  type="button"
+                  onClick={() => selectStatementFlat(flat)}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-xs font-semibold text-slate-800 dark:text-slate-200 transition-colors"
+                >
+                  <span className="font-black mr-1.5">{flat.flatNumber}</span>
+                  <span className="text-slate-500 dark:text-slate-400">{flat.ownerName}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* SELECTED FLAT PROFILE & RECEIPTS STATEMENT */}
+      {selectedStatementFlat ? (
+        <>
+          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm print:border-black print:rounded-none">
+            <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800 print:border-black">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="text-2xl font-black text-slate-900 dark:text-white tracking-tight print:text-black">
+                    {selectedStatementFlat.flatNumber}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-black uppercase tracking-wider border ${
+                      selectedStatementFlat.isRented
+                        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/50'
+                        : 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/50'
+                    } print:bg-white print:text-black print:border-black`}
+                  >
+                    {selectedStatementFlat.isRented ? 'On Rental' : 'Owned'}
+                  </span>
+                </div>
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200 print:text-black">
+                  Owner: {selectedStatementFlat.ownerName || '-'}
+                </p>
+                {selectedStatementFlat.mobile && (
+                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400 print:text-black">
+                    Mobile: {selectedStatementFlat.mobile}
+                  </p>
+                )}
+                {selectedStatementFlat.isRented && selectedStatementFlat.tenantName && (
+                  <p className="text-xs font-medium text-amber-700 dark:text-amber-300 print:text-black">
+                    Tenant: {selectedStatementFlat.tenantName}
+                    {selectedStatementFlat.tenantMobile ? ` (${selectedStatementFlat.tenantMobile})` : ''}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 w-full sm:w-auto">
+                <div className="bg-slate-50 dark:bg-slate-800/70 px-3.5 py-2.5 rounded-xl border border-slate-100 dark:border-slate-700 print:border-black">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Receipts</span>
+                  <span className="text-base font-black text-slate-800 dark:text-white print:text-black">
+                    {statementTransactions.length}
+                  </span>
+                </div>
+                <div className="bg-green-50 dark:bg-green-950/30 px-3.5 py-2.5 rounded-xl border border-green-100 dark:border-green-900/50 print:border-black">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-green-700 dark:text-green-400 block">Total Paid</span>
+                  <span className="text-base font-black text-green-700 dark:text-green-400 print:text-black">
+                    {formatCurrency(statementTotalPaid)}
+                  </span>
+                </div>
+                <div className="bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 rounded-xl border border-red-100 dark:border-red-900/50 print:border-black">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-red-700 dark:text-red-400 block">Pending</span>
+                  <span className="text-base font-black text-red-600 dark:text-red-400 print:text-black">
+                    {formatCurrency(statementPendingAmount)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-x-auto print:border-black print:shadow-none print:rounded-none">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-900 dark:bg-slate-800 text-white text-[10px] font-black uppercase tracking-widest print:bg-slate-100 print:text-black">
+                  <th className="py-3 px-3 w-10 text-center">#</th>
+                  <th className="py-3 px-3 w-28 text-left">Date</th>
+                  <th className="py-3 px-3 w-24 text-center">Receipt No</th>
+                  <th className="py-3 px-3 text-left">Transaction Statement</th>
+                  <th className="py-3 px-3 w-16 text-center">Mode</th>
+                  <th className="py-3 px-3 w-24 text-right">Amount</th>
+                  <th className="py-3 px-3 w-28 text-right">Amount Paid</th>
+                  <th className="py-3 px-3 w-20 text-center no-print">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-black">
+                {statementTransactions.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="p-12 text-center text-slate-400 dark:text-slate-500 font-medium italic">
+                      No paid receipts found for {selectedStatementFlat.flatNumber}.
+                    </td>
+                  </tr>
+                ) : (
+                  statementTransactions.map((t, idx) => (
+                    <tr
+                      key={t.id || `${t.receiptNo}-${t.flatId}-${t.date}-${idx}`}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                    >
+                      <td className="py-3 px-3 text-center font-mono text-slate-400 dark:text-slate-500 print:text-black">
+                        {idx + 1}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap font-medium text-slate-700 dark:text-slate-300 print:text-black">
+                        {formatDate(t.date)}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono font-bold text-slate-600 dark:text-slate-300 print:text-black">
+                        #{t.receiptNo}
+                      </td>
+                      <td className="py-3 px-3 text-slate-700 dark:text-slate-200 print:text-black font-medium">
+                        <div>{t.remarks || 'Maintenance Payment'}</div>
+                        {t.ownerName &&
+                          selectedStatementFlat.ownerName &&
+                          t.ownerName.trim().toLowerCase() !== selectedStatementFlat.ownerName.trim().toLowerCase() && (
+                            <div className="text-[10px] text-slate-400 dark:text-slate-400 mt-0.5">
+                              Paid by: {t.ownerName}
+                            </div>
+                          )}
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                            t.paymentMode === 'BANK'
+                              ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                              : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          } print:bg-white print:text-black`}
+                        >
+                          {t.paymentMode || 'CASH'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-right font-black text-slate-900 dark:text-white print:text-black">
+                        {formatCurrency(t.amount)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-bold text-green-600 dark:text-green-400 print:text-black">
+                        {formatCurrency(t.runningTotal)}
+                      </td>
+                      <td className="py-3 px-3 text-center no-print">
+                        <div className="flex justify-center space-x-1">
+                          {onEditTransaction && (
+                            <button
+                              onClick={() => onEditTransaction(t)}
+                              className="text-blue-600 dark:text-blue-400 p-1.5 hover:bg-blue-100 dark:hover:bg-blue-900/30 rounded-lg transition-colors"
+                              title="View/Edit Receipt"
+                            >
+                              <Edit2 size={14} />
+                            </button>
+                          )}
+                          <a
+                            href={generateWhatsAppLink(
+                              t.mobile || selectedStatementFlat.mobile || '',
+                              t.receiptNo,
+                              t.ownerName || selectedStatementFlat.ownerName,
+                              t.flatNumber || selectedStatementFlat.flatNumber,
+                              t.amount,
+                              formatDate(t.date),
+                              t.remarks,
+                              t.breakdownText,
+                              t.invoiceIds
+                            )}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-green-600 dark:text-green-400 p-1.5 hover:bg-green-100 dark:hover:bg-green-900/30 rounded-lg transition-colors"
+                            title="Share Receipt via WhatsApp"
+                          >
+                            <Share2 size={14} />
+                          </a>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+                {statementTransactions.length > 0 && (
+                  <tr className="bg-slate-50 dark:bg-slate-800/50 print:bg-slate-100 font-black">
+                    <td colSpan={5} className="py-3 px-3 text-right uppercase text-[10px] tracking-widest text-slate-500 dark:text-slate-400 print:text-black">
+                      Total Amount Paid ({statementTransactions.length} Receipts)
+                    </td>
+                    <td className="py-3 px-3 text-right text-slate-900 dark:text-white print:text-black">
+                      {formatCurrency(statementTotalPaid)}
+                    </td>
+                    <td className="py-3 px-3 text-right text-green-600 dark:text-green-400 print:text-black">
+                      {formatCurrency(statementTotalPaid)}
+                    </td>
+                    <td className="no-print"></td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center space-y-2 no-print">
+          <ScrollText size={32} className="mx-auto text-slate-300 dark:text-slate-600" />
+          <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
+            Search any flat number above (e.g. B803) to view its complete receipt statement.
+          </p>
+          <p className="text-xs text-slate-400 dark:text-slate-500">
+            Shows owner details, owned/rental status, all previously paid receipts, and PDF export.
+          </p>
+        </div>
+      )}
+
+      {/* PRINT FOOTER */}
+      <div className="hidden print:block mt-8">
+        <p className="text-center text-[8px] text-slate-500">
+          Document generated by Continental Heights B Wing Manager App on {new Date().toLocaleString()}
+        </p>
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex flex-col h-full bg-slate-50 dark:bg-slate-950 transition-colors">
        <div className="bg-white dark:bg-slate-900 px-4 py-3 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-10 shadow-sm no-print transition-colors">
@@ -1510,10 +2966,25 @@ const renderBankTransferReport = () => {
                 <FileText size={14} className="mr-2 hidden sm:inline" />
                 Collection
              </button>
+
+             <button onClick={() => setActiveTab('DAILY_CASH')} className={`flex-1 min-w-[110px] py-2.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center transition-all ${activeTab === 'DAILY_CASH' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
+                <Banknote size={14} className="mr-2 hidden sm:inline" />
+                Daily Cash
+             </button>
+
+             <button onClick={() => setActiveTab('STATEMENT')} className={`flex-1 min-w-[100px] py-2.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center transition-all ${activeTab === 'STATEMENT' ? 'bg-white dark:bg-slate-700 text-sky-600 dark:text-sky-400 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
+                <ScrollText size={14} className="mr-2 hidden sm:inline" />
+                Statement
+             </button>
              
              <button onClick={() => setActiveTab('OUTSTANDING')} className={`flex-1 min-w-[100px] py-2.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center transition-all ${activeTab === 'OUTSTANDING' ? 'bg-white dark:bg-slate-700 text-orange-600 dark:text-orange-400 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
                 <AlertCircle size={14} className="mr-2 hidden sm:inline" />
                 Outstanding
+             </button>
+
+             <button onClick={() => setActiveTab('PARKING')} className={`flex-1 min-w-[100px] py-2.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center transition-all ${activeTab === 'PARKING' ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-400 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
+                <Bike size={14} className="mr-2 hidden sm:inline" />
+                Parking
              </button>
              
              <button onClick={() => setActiveTab('OWNERS')} className={`flex-1 min-w-[100px] py-2.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center transition-all ${activeTab === 'OWNERS' ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
@@ -1550,8 +3021,11 @@ const renderBankTransferReport = () => {
        </div>
        <div className="flex-1 overflow-y-auto p-4" id="printable-section">
           {activeTab === 'DAILY' && renderDailyReport()}
+          {activeTab === 'DAILY_CASH' && renderDailyCashReport()}
+          {activeTab === 'STATEMENT' && renderStatementReport()}
 
           {activeTab === 'OUTSTANDING' && renderOutstandingReport()}
+          {activeTab === 'PARKING' && renderParkingReport()}
           {activeTab === 'OWNERS' && renderDirectory('OWNERS')}
           {activeTab === 'TENANTS' && renderDirectory('TENANTS')}
 

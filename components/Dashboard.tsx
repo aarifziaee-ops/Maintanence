@@ -3,8 +3,9 @@ import React, { useState, useMemo } from 'react';
 import { AppState } from '../types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis } from 'recharts';
 import { MAINTENANCE_AMOUNT } from '../constants';
-import { formatCurrency, calculateMaintenanceForMonth, getTransactionsForMonth, calculateExpectedTotalBefore, getOutstandingBreakdown } from '../utils/helpers';
-import { Users, IndianRupee, AlertCircle, Percent, BarChart3, CalendarCheck, ChevronLeft, ChevronRight, Calendar, Wallet } from 'lucide-react';
+import { formatCurrency, calculateMaintenanceForMonth, calculateParking2WForMonth, getTransactionsForMonth, calculateExpectedTotalBefore, getOutstandingBreakdown, shiftMonthString, formatMonthLabel, getTodayDateString } from '../utils/helpers';
+import { getBillingSettings } from '../services/storageService';
+import { Users, IndianRupee, AlertCircle, Percent, BarChart3, CalendarCheck, ChevronLeft, ChevronRight, Calendar, Wallet, Bike, Car } from 'lucide-react';
 
 interface DashboardProps {
   state: AppState;
@@ -12,18 +13,14 @@ interface DashboardProps {
 }
 
 const Dashboard: React.FC<DashboardProps> = ({ state }) => {
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [selectedMonth, setSelectedMonth] = useState(getTodayDateString().slice(0, 7)); // YYYY-MM
 
   const handlePrevMonth = () => {
-    const d = new Date(selectedMonth + '-01');
-    d.setMonth(d.getMonth() - 1);
-    setSelectedMonth(d.toISOString().slice(0, 7));
+    setSelectedMonth(prev => shiftMonthString(prev, -1));
   };
 
   const handleNextMonth = () => {
-    const d = new Date(selectedMonth + '-01');
-    d.setMonth(d.getMonth() + 1);
-    setSelectedMonth(d.toISOString().slice(0, 7));
+    setSelectedMonth(prev => shiftMonthString(prev, 1));
   };
 
   // Derived Stats based on SELECTED MONTH
@@ -64,7 +61,7 @@ const Dashboard: React.FC<DashboardProps> = ({ state }) => {
     const paidOwners = state.flats.filter(f => !f.isRented && paidFlatIds.has(f.id)).length;
     
     // 4. Today's collection (only if today is in the selected month)
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayDateString();
     const todayCollected = state.transactions
       .filter(t => t.date.startsWith(todayStr))
       .reduce((acc, curr) => acc + curr.amount, 0);
@@ -94,6 +91,24 @@ const Dashboard: React.FC<DashboardProps> = ({ state }) => {
     });
     
     const currentCollectionThisMonth = Math.max(0, totalActualCollectedThisMonth - recoveryThisMonth);
+
+    // Parking Stickers Issued (out of total flats)
+    const billingSettings = getBillingSettings(state);
+    const twoWheelerStickersIssued = state.flats.filter(
+      (f) => Boolean(f.parking2WActive)
+    ).length;
+    const twoWheelerSerialsAllotted = state.flats.filter(
+      (f) => Boolean((f.parking2WStickerNo || '').trim())
+    ).length;
+    const twoWheelerActiveForMonth = state.flats.filter(
+      (f) => calculateParking2WForMonth(f, targetYear, targetMonth, billingSettings) > 0
+    ).length;
+    const fourWheelerStickersIssued = state.flats.filter(
+      (f) => Boolean((f.parking4WStickerNo || '').trim())
+    ).length;
+    const fourWheelerDataFlats = state.flats.filter(
+      (f) => Boolean((f.vehicle4WNumbers || '').trim() || (f.vehicle4WCount || 0) > 0)
+    ).length;
     
     return {
       paidCount,
@@ -113,9 +128,15 @@ const Dashboard: React.FC<DashboardProps> = ({ state }) => {
       paidOwners,
       totalActualCollectedThisMonth,
       recoveryThisMonth,
-      currentCollectionThisMonth
+      currentCollectionThisMonth,
+      twoWheelerStickersIssued,
+      twoWheelerSerialsAllotted,
+      twoWheelerActiveForMonth,
+      fourWheelerStickersIssued,
+      fourWheelerDataFlats,
+      parking2WRate: billingSettings.parking2WRate,
     };
-  }, [state.flats, state.transactions, selectedMonth]);
+  }, [state.flats, state.transactions, state.billingSettings, selectedMonth]);
 
   const pieData = [
     { name: 'Paid', value: stats.paidCount },
@@ -144,7 +165,7 @@ const Dashboard: React.FC<DashboardProps> = ({ state }) => {
       return data;
   }, [state.transactions, selectedMonth]);
 
-  const monthLabel = new Date(selectedMonth + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  const monthLabel = formatMonthLabel(selectedMonth, { month: 'long' });
 
   return (
     <div className="p-4 space-y-6 bg-slate-50 dark:bg-slate-950 min-h-full transition-colors">
@@ -175,7 +196,7 @@ const Dashboard: React.FC<DashboardProps> = ({ state }) => {
             <div className="relative z-10 flex flex-col items-center justify-center">
                 <p className="text-blue-100 text-[10px] font-black uppercase mb-1 flex items-center justify-center">
                     <IndianRupee size={12} className="mr-1" />
-                    Total Collection Done In {new Date(selectedMonth + '-01').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}
+                    Total Collection Done In {formatMonthLabel(selectedMonth, { month: 'short' })}
                 </p>
                 <h2 className="text-3xl font-black truncate tracking-tight mb-2">{formatCurrency(stats.totalActualCollectedThisMonth)}</h2>
                 <div className="grid grid-cols-2 w-full gap-4 mt-2 pt-3 border-t border-blue-500/50">
@@ -293,12 +314,43 @@ const Dashboard: React.FC<DashboardProps> = ({ state }) => {
         </div>
       </div>
 
+      {/* Parking Stickers Issued */}
+      <div className="grid grid-cols-2 gap-4">
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl shadow-sm border border-slate-100 dark:border-slate-800 flex flex-col items-center text-center">
+            <div className="flex items-center justify-center space-x-1 text-slate-500 dark:text-slate-400 mb-1">
+              <Bike size={14} className="text-indigo-500" />
+              <span className="text-[10px] font-bold uppercase tracking-wider">2W Stickers Issued</span>
+            </div>
+            <p className="text-xl font-bold text-indigo-600 dark:text-indigo-400 leading-tight">
+              {stats.twoWheelerStickersIssued} <span className="text-sm text-slate-400 font-normal">/ {state.flats.length}</span>
+            </p>
+            <p className="text-[10px] text-slate-400 mt-1">
+              {stats.twoWheelerActiveForMonth > 0
+                ? `${stats.twoWheelerActiveForMonth} billed in ${formatMonthLabel(selectedMonth, { month: 'short' })} (${formatCurrency(stats.twoWheelerActiveForMonth * stats.parking2WRate)})`
+                : `${stats.twoWheelerSerialsAllotted} serials allotted (001-${String(state.flats.length).padStart(3, '0')})`}
+            </p>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl shadow-sm border border-slate-100 dark:border-slate-800 flex flex-col items-center text-center">
+            <div className="flex items-center justify-center space-x-1 text-slate-500 dark:text-slate-400 mb-1">
+              <Car size={14} className="text-amber-500" />
+              <span className="text-[10px] font-bold uppercase tracking-wider">4W Stickers Issued</span>
+            </div>
+            <p className="text-xl font-bold text-slate-800 dark:text-white leading-tight">
+              {stats.fourWheelerStickersIssued} <span className="text-sm text-slate-400 font-normal">/ {state.flats.length}</span>
+            </p>
+            <p className="text-[10px] text-slate-400 mt-1">
+              {stats.fourWheelerDataFlats} vehicle records (data only)
+            </p>
+        </div>
+      </div>
+
       {/* Charts Section */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="bg-white dark:bg-slate-900 p-5 rounded-xl shadow-sm border border-slate-100 dark:border-slate-800">
           <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200 mb-4 flex items-center">
             <BarChart3 size={16} className="mr-2 text-blue-500" />
-            Daily Trend ({new Date(selectedMonth + '-01').toLocaleDateString('en-IN', { month: 'short' })})
+            Daily Trend ({formatMonthLabel(selectedMonth, { month: 'short', includeYear: false })})
           </h3>
           <div className="h-40 w-full">
              <ResponsiveContainer width="100%" height="100%">

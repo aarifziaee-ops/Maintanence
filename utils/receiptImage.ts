@@ -11,6 +11,8 @@ export interface ReceiptData {
   isDuplicate?: boolean;
   remarks?: string;
   rawDate?: string;
+  invoiceIds?: string;
+  breakdownText?: string;
 }
 
 /**
@@ -27,9 +29,13 @@ export const drawReceiptToCanvas = (data: ReceiptData): HTMLCanvasElement => {
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  // Check remarks
   const hasExtraRemarks = data.remarks && data.remarks.trim() !== '' && !data.remarks.toLowerCase().includes('payment for');
-  const totalHeight = minHeight + (hasExtraRemarks ? 30 : 0);
+  const breakdownLines = (data.breakdownText || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const extraHeight =
+    (hasExtraRemarks ? 28 : 0) +
+    (data.invoiceIds ? 28 : 0) +
+    (breakdownLines.length > 0 ? 18 + breakdownLines.length * 16 : 0);
+  const totalHeight = minHeight + extraHeight;
 
   canvas.width = width * scale;
   canvas.height = totalHeight * scale;
@@ -129,7 +135,7 @@ export const drawReceiptToCanvas = (data: ReceiptData): HTMLCanvasElement => {
     }
 
     // Handle long text wrapping if necessary
-    const maxWidth = 180;
+    const maxWidth = 210;
     ctx.fillText(value, rowRight, currentY, maxWidth);
 
     // Dashed Divider
@@ -148,12 +154,31 @@ export const drawReceiptToCanvas = (data: ReceiptData): HTMLCanvasElement => {
 
   drawDetailRow('Receipt No', `#${data.receiptNo}`, true);
   drawDetailRow('Date', data.date);
+  if (data.invoiceIds) {
+    drawDetailRow('Against Invoice', data.invoiceIds);
+  }
   drawDetailRow('Flat No', data.flat, false, true);
   drawDetailRow('Received From', data.name);
   drawDetailRow('Payment Period', data.remarks || 'Current Maintenance');
 
   if (hasExtraRemarks && data.remarks) {
     drawDetailRow('Remarks', data.remarks);
+  }
+
+  if (breakdownLines.length > 0) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#64748b';
+    ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.fillText('CHARGES BREAKUP', rowLeft, currentY - 4);
+    currentY += 12;
+    breakdownLines.forEach((line) => {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#334155';
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(`• ${line}`, rowLeft + 6, currentY, width - 64);
+      currentY += 16;
+    });
+    currentY += 6;
   }
 
   drawDetailRow('Payment Mode', data.paymentMode === 'BANK' ? 'BANK TRF' : 'CASH');

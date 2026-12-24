@@ -21,7 +21,38 @@ export interface Flat {
   vehicle4WCount?: number;
   vehicle2WNumbers?: string; // Comma separated
   vehicle4WNumbers?: string; // Comma separated
-  parkingStickerNo?: string;
+  parkingStickerNo?: string; // Legacy field kept intact
+  parking2WActive?: boolean;
+  parking2WStickerNo?: string;
+  parking2WStartMonth?: string; // YYYY-MM e.g. '2027-01'
+  parking2WEndMonth?: string;   // Optional YYYY-MM last active month (inclusive)
+  parking4WStickerNo?: string;  // Data only for now
+}
+
+export interface Invoice {
+  id: string;
+  invoiceNo: string;
+  month: string; // YYYY-MM (>= '2027-01')
+  flatId: string;
+  flatNumber: string;
+  ownerName: string;
+  isRented?: boolean;
+  maintenanceAmount: number;
+  parking2WAmount: number;
+  totalAmount: number;
+  paidAmount: number;
+  status: 'UNPAID' | 'PARTIAL' | 'PAID';
+  issueDate: string; // YYYY-MM-01
+  dueDate: string;   // YYYY-MM-10
+  notes?: string;
+  timestamp: number;
+}
+
+export interface BillingSettings {
+  parking2WRate: number;
+  parking2WEffectiveMonth: string; // e.g. '2027-01'
+  invoiceStartMonth: string;       // e.g. '2027-01'
+  lastInvoiceSeq?: number;
 }
 
 export interface Transaction {
@@ -36,6 +67,10 @@ export interface Transaction {
   mobile: string;
   paymentMode?: 'CASH' | 'BANK';
   remarks?: string;
+  maintenanceAmount?: number;
+  parkingAmount?: number;
+  invoiceIds?: string;
+  breakdownText?: string;
 }
 
 export interface Vendor {
@@ -81,6 +116,8 @@ export interface AppState {
   financialRecords: FinancialRecord[];
   hallBookings: HallBooking[];
   vendors: Vendor[];
+  invoices?: Invoice[];
+  billingSettings?: BillingSettings;
   lastReceiptNo: number;
   lastUpdated?: number;
   theme?: 'LIGHT' | 'DARK';

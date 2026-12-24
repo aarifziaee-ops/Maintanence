@@ -22,6 +22,11 @@ export const flats = pgTable('flats', {
   vehicle2WNumbers: text('vehicle_2w_numbers'),
   vehicle4WNumbers: text('vehicle_4w_numbers'),
   parkingStickerNo: text('parking_sticker_no'),
+  parking2WActive: boolean('parking_2w_active').default(false),
+  parking2WStickerNo: text('parking_2w_sticker_no'),
+  parking2WStartMonth: text('parking_2w_start_month'),
+  parking2WEndMonth: text('parking_2w_end_month'),
+  parking4WStickerNo: text('parking_4w_sticker_no'),
 });
 
 export const transactions = pgTable('transactions', {
@@ -36,6 +41,29 @@ export const transactions = pgTable('transactions', {
   mobile: text('mobile'),
   paymentMode: text('payment_mode'),
   remarks: text('remarks'),
+  maintenanceAmount: real('maintenance_amount'),
+  parkingAmount: real('parking_amount'),
+  invoiceIds: text('invoice_ids'),
+  breakdownText: text('breakdown_text'),
+});
+
+export const invoices = pgTable('invoices', {
+  id: text('id').primaryKey(),
+  invoiceNo: text('invoice_no').notNull(),
+  month: text('month').notNull(), // YYYY-MM
+  flatId: text('flat_id').notNull(),
+  flatNumber: text('flat_number').notNull(),
+  ownerName: text('owner_name').notNull(),
+  isRented: boolean('is_rented').default(false),
+  maintenanceAmount: real('maintenance_amount').notNull(),
+  parking2WAmount: real('parking_2w_amount').notNull().default(0),
+  totalAmount: real('total_amount').notNull(),
+  paidAmount: real('paid_amount').notNull().default(0),
+  status: text('status').notNull(), // UNPAID, PARTIAL, PAID
+  issueDate: text('issue_date').notNull(),
+  dueDate: text('due_date').notNull(),
+  notes: text('notes'),
+  timestamp: real('timestamp').notNull(),
 });
 
 export const vendors = pgTable('vendors', {
@@ -86,4 +114,8 @@ export const appStateMetadata = pgTable('app_state_metadata', {
   id: integer('id').primaryKey().default(1),
   lastReceiptNo: integer('last_receipt_no').notNull().default(0),
   lastUpdated: real('last_updated'),
+  parking2WRate: real('parking_2w_rate').notNull().default(100),
+  parking2WEffectiveMonth: text('parking_2w_effective_month').notNull().default('2027-01'),
+  invoiceStartMonth: text('invoice_start_month').notNull().default('2027-01'),
+  lastInvoiceSeq: integer('last_invoice_seq').notNull().default(0),
 });

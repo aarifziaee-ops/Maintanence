@@ -15,7 +15,7 @@ export const getDb = () => {
         user: process.env.SQL_USER,
         password: process.env.SQL_PASSWORD,
         database: process.env.SQL_DB_NAME,
-        connectionTimeoutMillis: 15000,
+        connectionTimeoutMillis: 30000,
       });
 
       pool.on('error', (err) => {

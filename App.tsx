@@ -18,6 +18,7 @@ const App: React.FC = () => {
   const [view, setView] = useState<ViewState>('DASHBOARD');
   const [state, setState] = useState<AppState | null>(null);
   const [syncStatus, setSyncStatus] = useState<'IDLE' | 'SYNCING' | 'SYNCED' | 'ERROR'>('IDLE');
+  const [loadError, setLoadError] = useState<string | null>(null);
   
   // Edit State for Maintenance Transactions
   const [transactionToEdit, setTransactionToEdit] = useState<Transaction | null>(null);
@@ -26,26 +27,30 @@ const App: React.FC = () => {
   const [showFinanceForm, setShowFinanceForm] = useState(false);
   const [financeRecordToEdit, setFinanceRecordToEdit] = useState<FinancialRecord | null>(null);
 
-  useEffect(() => {
-    // Initial Load from Cloud SQL Backend
-    const initApp = async () => {
-      setSyncStatus('SYNCING');
-      try {
-        const cloudData = await syncFromCloud();
-        if (cloudData) {
-          setState(cloudData);
-          if (cloudData.theme === 'DARK') {
-            document.documentElement.classList.add('dark');
-          } else {
-            document.documentElement.classList.remove('dark');
-          }
+  const initApp = async () => {
+    setSyncStatus('SYNCING');
+    setLoadError(null);
+    try {
+      const cloudData = await syncFromCloud();
+      if (cloudData) {
+        setState(cloudData);
+        if (cloudData.theme === 'DARK') {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
         }
-        setSyncStatus('SYNCED');
-      } catch (e) {
-        console.error("Failed to sync from cloud", e);
-        setSyncStatus('ERROR');
+      } else {
+        setLoadError('Empty response from server.');
       }
-    };
+      setSyncStatus('SYNCED');
+    } catch (e: any) {
+      console.error("Failed to sync from cloud", e);
+      setSyncStatus('ERROR');
+      setLoadError(e?.message || 'Unable to connect to the server.');
+    }
+  };
+
+  useEffect(() => {
     initApp();
 
     // Listen for cross-tab synchronization
@@ -99,7 +104,30 @@ const App: React.FC = () => {
     setFinanceRecordToEdit(null);
   };
 
-  if (!state) return <div className="flex h-screen items-center justify-center text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950">Loading...</div>;
+  if (!state) {
+    if (loadError) {
+      return (
+        <div className="flex h-screen flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100">
+          <div className="max-w-sm w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">Unable to Load Data</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 break-words">{loadError}</p>
+            <button
+              onClick={initApp}
+              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl transition-colors"
+            >
+              Retry Connection
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950">
+        <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
+        <p className="text-sm font-semibold">Loading Continental Heights Manager...</p>
+      </div>
+    );
+  }
 
   return (
     <Layout currentView={view} setView={setView} syncStatus={syncStatus}>

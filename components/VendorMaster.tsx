@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { AppState, Vendor, FinancialRecord } from '../types';
+import { AppState, Vendor, FinancialRecord, UserProfile } from '../types';
 import { addVendor, updateVendor, deleteVendor, addFinancialRecord } from '../services/storageService';
 import { Users, Plus, Search, Edit2, Trash2, ArrowRight, Wallet, CheckCircle2, AlertCircle } from 'lucide-react';
 import { formatCurrency, getTodayDateString } from '../utils/helpers';
@@ -8,9 +8,12 @@ import VendorLedger from './VendorLedger';
 interface VendorMasterProps {
   state: AppState;
   refreshState: (newState: AppState) => void;
+  currentUser: UserProfile;
 }
 
-const VendorMaster: React.FC<VendorMasterProps> = ({ state, refreshState }) => {
+const VendorMaster: React.FC<VendorMasterProps> = ({ state, refreshState, currentUser }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isAuditor = currentUser.role === 'AUDITOR';
   const [searchTerm, setSearchTerm] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingVendor, setEditingVendor] = useState<Vendor | null>(null);
@@ -161,6 +164,7 @@ const VendorMaster: React.FC<VendorMasterProps> = ({ state, refreshState }) => {
         state={state} 
         refreshState={refreshState} 
         onBack={() => setSelectedVendor(null)} 
+        currentUser={currentUser}
       />
     );
   }
@@ -174,12 +178,14 @@ const VendorMaster: React.FC<VendorMasterProps> = ({ state, refreshState }) => {
             <h1 className="text-xl font-black text-slate-800 dark:text-white uppercase tracking-tight">Vendors</h1>
             <p className="text-xs font-bold text-slate-500 uppercase tracking-widest">Master & Ledgers</p>
           </div>
-          <button
-            onClick={() => setShowForm(true)}
-            className="bg-blue-600 hover:bg-blue-700 text-white p-2 rounded-xl shadow-md transition-colors"
-          >
-            <Plus size={20} />
-          </button>
+          {!isAuditor && (
+            <button
+              onClick={() => setShowForm(true)}
+              className="bg-blue-600 hover:bg-blue-700 text-white p-2 rounded-xl shadow-md transition-colors"
+            >
+              <Plus size={20} />
+            </button>
+          )}
         </div>
 
         <div className="relative">
@@ -211,7 +217,7 @@ const VendorMaster: React.FC<VendorMasterProps> = ({ state, refreshState }) => {
                   </div>
                   <div className="flex items-center space-x-3">
                     <span className="font-black text-amber-700 dark:text-amber-500">{formatCurrency(p.amount)}</span>
-                    {p.reason === 'Pending Monthly Bill Generation' && (
+                    {p.reason === 'Pending Monthly Bill Generation' && !isAuditor && (
                       <button 
                         onClick={() => handleGenerateMonthlyBill(p.vendor)}
                         className="bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm"
@@ -224,7 +230,7 @@ const VendorMaster: React.FC<VendorMasterProps> = ({ state, refreshState }) => {
                         onClick={() => setSelectedVendor(p.vendor)}
                         className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm"
                       >
-                        Pay Now
+                        {isAuditor ? 'View' : 'Pay Now'}
                       </button>
                     )}
                   </div>
@@ -252,14 +258,18 @@ const VendorMaster: React.FC<VendorMasterProps> = ({ state, refreshState }) => {
                       <h3 className="font-bold text-slate-800 dark:text-white text-lg">{vendor.name}</h3>
                       <p className="text-xs text-slate-500">{vendor.category} • {vendor.paymentType === 'MONTHLY' ? 'Monthly' : 'Per Work'}</p>
                     </div>
-                    <div className="flex space-x-2">
-                      <button onClick={() => handleEdit(vendor)} className="p-2 text-slate-400 hover:text-blue-500 bg-slate-50 dark:bg-slate-800 rounded-lg">
-                        <Edit2 size={16} />
-                      </button>
-                      <button onClick={() => handleDelete(vendor.id)} className="p-2 text-slate-400 hover:text-red-500 bg-slate-50 dark:bg-slate-800 rounded-lg">
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
+                    {!isAuditor && (
+                      <div className="flex space-x-2">
+                        <button onClick={() => handleEdit(vendor)} className="p-2 text-slate-400 hover:text-blue-500 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                          <Edit2 size={16} />
+                        </button>
+                        {isAdmin && (
+                          <button onClick={() => handleDelete(vendor.id)} className="p-2 text-slate-400 hover:text-red-500 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   
                   <div className="flex justify-between items-end border-t border-slate-100 dark:border-slate-800 pt-3 cursor-pointer" onClick={() => setSelectedVendor(vendor)}>

@@ -1,9 +1,9 @@
 
 import React, { useState, useEffect } from 'react';
-import { AppState, FinancialRecord } from '../types';
-import { addFinancialRecord, updateFinancialRecord } from '../services/storageService';
+import { AppState, FinancialRecord, UserProfile } from '../types';
+import { addFinancialRecord, updateFinancialRecord, isDateLocked } from '../services/storageService';
 import { parseFinancialText } from '../services/geminiService';
-import { Sparkles, X, Plus, ArrowRightLeft } from 'lucide-react';
+import { Sparkles, X, Plus, ArrowRightLeft, Lock } from 'lucide-react';
 import { getTodayDateString } from '../utils/helpers';
 
 interface FinanceFormProps {
@@ -11,9 +11,10 @@ interface FinanceFormProps {
   refreshState: (newState: AppState) => void;
   onClose: () => void;
   recordToEdit?: FinancialRecord | null;
+  currentUser: UserProfile;
 }
 
-const FinanceForm: React.FC<FinanceFormProps> = ({ state, refreshState, onClose, recordToEdit }) => {
+const FinanceForm: React.FC<FinanceFormProps> = ({ state, refreshState, onClose, recordToEdit, currentUser }) => {
   const [type, setType] = useState<'INCOME' | 'EXPENSE' | 'TRANSFER' | 'VENDOR_BILL'>('EXPENSE');
   const [paymentMode, setPaymentMode] = useState<'CASH' | 'BANK'>('CASH');
   const [date, setDate] = useState(getTodayDateString());
@@ -60,9 +61,14 @@ const FinanceForm: React.FC<FinanceFormProps> = ({ state, refreshState, onClose,
     }
   };
 
+  const lockDate = state.billingSettings?.lockBeforeDate;
+  const isAuditor = currentUser.role === 'AUDITOR';
+  const isOriginalLocked = recordToEdit ? isDateLocked(recordToEdit.date, lockDate, currentUser.role) : false;
+  const isFormDateLocked = isAuditor || isOriginalLocked || isDateLocked(date, lockDate, currentUser.role);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!amount) return;
+    if (!amount || isFormDateLocked) return;
 
     if (recordToEdit) {
       const newState = updateFinancialRecord(state, recordToEdit.id, {
@@ -289,6 +295,17 @@ const FinanceForm: React.FC<FinanceFormProps> = ({ state, refreshState, onClose,
                  />
               </div>
 
+              {isFormDateLocked && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+                  <Lock size={15} className="shrink-0" />
+                  <span>
+                    {isAuditor
+                      ? 'Auditor accounts have read-only access.'
+                      : `This period is locked (on or before ${lockDate}). Only Admin can add or edit entries in a locked period.`}
+                  </span>
+                </div>
+              )}
+
               {/* Footer Buttons */}
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-50 dark:border-slate-800 mt-2">
                  <button
@@ -300,7 +317,8 @@ const FinanceForm: React.FC<FinanceFormProps> = ({ state, refreshState, onClose,
                  </button>
                  <button 
                     type="submit"
-                    className="px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg shadow-md shadow-blue-200 dark:shadow-none hover:bg-blue-700 active:scale-95 transition-all flex items-center"
+                    disabled={isFormDateLocked}
+                    className="px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg shadow-md shadow-blue-200 dark:shadow-none hover:bg-blue-700 active:scale-95 transition-all flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
                  >
                     <Plus size={18} className="mr-2" />
                     {recordToEdit ? 'Update' : type === 'TRANSFER' ? 'Transfer Funds' : 'Add Transaction'}

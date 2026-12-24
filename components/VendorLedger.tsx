@@ -1,18 +1,22 @@
 import React, { useState, useMemo } from 'react';
-import { AppState, Vendor, FinancialRecord } from '../types';
-import { ArrowLeft, Download, Plus, Minus, FileText, CheckCircle2, Trash2 } from 'lucide-react';
+import { AppState, Vendor, FinancialRecord, UserProfile } from '../types';
+import { ArrowLeft, Download, Plus, Minus, FileText, CheckCircle2, Trash2, Lock } from 'lucide-react';
 import { formatCurrency, getTodayDateString } from '../utils/helpers';
 import { exportVectorPDF, formatPdfCurrency, formatPdfShortDate } from '../utils/pdfExport';
-import { addFinancialRecord, deleteFinancialRecord } from '../services/storageService';
+import { addFinancialRecord, deleteFinancialRecord, isDateLocked } from '../services/storageService';
 
 interface VendorLedgerProps {
   vendor: Vendor;
   state: AppState;
   refreshState: (newState: AppState) => void;
   onBack: () => void;
+  currentUser: UserProfile;
 }
 
-const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState, onBack }) => {
+const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState, onBack, currentUser }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isAuditor = currentUser.role === 'AUDITOR';
+  const lockDate = state.billingSettings?.lockBeforeDate;
   const [showTransactionForm, setShowTransactionForm] = useState<'BILL' | 'PAYMENT' | null>(null);
   const [amount, setAmount] = useState<number | ''>('');
   const [date, setDate] = useState(getTodayDateString());
@@ -74,9 +78,11 @@ const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState
     return { totalPaid, totalBilled, closingBalance };
   }, [ledgerEntries, vendor.openingBalance]);
 
+  const isModalDateLocked = isAuditor || isDateLocked(date, lockDate, currentUser.role);
+
   const handleTransactionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!amount) return;
+    if (!amount || isModalDateLocked) return;
 
     const record: Omit<FinancialRecord, 'id' | 'timestamp'> = {
       type: showTransactionForm === 'BILL' ? 'VENDOR_BILL' : 'EXPENSE',
@@ -97,6 +103,7 @@ const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState
   };
 
   const handleDeleteRecord = (id: string) => {
+    if (!isAdmin) return;
     if (window.confirm('Are you sure you want to delete this record?')) {
       const newState = deleteFinancialRecord(state, id);
       refreshState(newState);
@@ -220,21 +227,23 @@ const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState
           </div>
         </div>
 
-        {/* Action Buttons (Hidden on print) */}
-        <div className="grid grid-cols-2 gap-3 mb-6 no-print">
-          <button 
-            onClick={() => setShowTransactionForm('PAYMENT')}
-            className="bg-green-600 hover:bg-green-700 text-white p-3 rounded-xl font-bold text-sm shadow-sm flex items-center justify-center space-x-2 transition-colors"
-          >
-            <Minus size={16} /> <span>Record Payment</span>
-          </button>
-          <button 
-            onClick={() => setShowTransactionForm('BILL')}
-            className="bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-xl font-bold text-sm shadow-sm flex items-center justify-center space-x-2 transition-colors"
-          >
-            <Plus size={16} /> <span>Add Bill</span>
-          </button>
-        </div>
+        {/* Action Buttons (Hidden on print and for Auditor) */}
+        {!isAuditor && (
+          <div className="grid grid-cols-2 gap-3 mb-6 no-print">
+            <button 
+              onClick={() => setShowTransactionForm('PAYMENT')}
+              className="bg-green-600 hover:bg-green-700 text-white p-3 rounded-xl font-bold text-sm shadow-sm flex items-center justify-center space-x-2 transition-colors"
+            >
+              <Minus size={16} /> <span>Record Payment</span>
+            </button>
+            <button 
+              onClick={() => setShowTransactionForm('BILL')}
+              className="bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-xl font-bold text-sm shadow-sm flex items-center justify-center space-x-2 transition-colors"
+            >
+              <Plus size={16} /> <span>Add Bill</span>
+            </button>
+          </div>
+        )}
 
         {/* Ledger Table */}
         <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -247,7 +256,7 @@ const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState
                   <th className="px-4 py-3 text-right text-green-600 dark:text-green-500">Debit (Paid)</th>
                   <th className="px-4 py-3 text-right text-red-600 dark:text-red-500">Credit (Bill)</th>
                   <th className="px-4 py-3 text-right">Balance</th>
-                  <th className="px-4 py-3 text-center no-print">Action</th>
+                  {isAdmin && <th className="px-4 py-3 text-center no-print">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -260,13 +269,15 @@ const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState
                     <td className={`px-4 py-3 text-right font-bold ${entry.balance > 0 ? 'text-red-600 dark:text-red-400' : entry.balance < 0 ? 'text-green-600 dark:text-green-400' : 'text-slate-800 dark:text-white'}`}>
                       {formatCurrency(Math.abs(entry.balance))} {entry.balance > 0 ? 'Dr' : entry.balance < 0 ? 'Cr' : ''}
                     </td>
-                    <td className="px-4 py-3 text-center no-print">
-                      {entry.type === 'RECORD' && (
-                        <button onClick={() => handleDeleteRecord(entry.id)} className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors">
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </td>
+                    {isAdmin && (
+                      <td className="px-4 py-3 text-center no-print">
+                        {entry.type === 'RECORD' && (
+                          <button onClick={() => handleDeleteRecord(entry.id)} className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors">
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -326,8 +337,14 @@ const VendorLedger: React.FC<VendorLedgerProps> = ({ vendor, state, refreshState
               </form>
             </div>
             
-            <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900">
-              <button type="submit" form="ledger-tx-form" className={`w-full text-white font-bold py-3.5 rounded-xl shadow-lg transition-all flex items-center justify-center space-x-2 ${showTransactionForm === 'BILL' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-green-600 hover:bg-green-700'}`}>
+            <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
+              {isModalDateLocked && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                  <Lock size={14} className="shrink-0" />
+                  <span>Period locked (on or before {lockDate}). Only Admin can record entries in a locked period.</span>
+                </div>
+              )}
+              <button type="submit" form="ledger-tx-form" disabled={isModalDateLocked} className={`w-full text-white font-bold py-3.5 rounded-xl shadow-lg transition-all flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed ${showTransactionForm === 'BILL' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-green-600 hover:bg-green-700'}`}>
                 <CheckCircle2 size={20} />
                 <span>{showTransactionForm === 'BILL' ? 'Save Bill' : 'Save Payment'}</span>
               </button>

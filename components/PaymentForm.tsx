@@ -1,11 +1,11 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { AppState, PaymentStatus, Transaction, Invoice, FinancialRecord } from '../types';
-import { processPayment, deleteTransaction, updateTransaction, getNextReceiptNoForMonth, saveData, getBillingSettings, InvoiceAllocationItem } from '../services/storageService';
+import { AppState, PaymentStatus, Transaction, Invoice, FinancialRecord, UserProfile } from '../types';
+import { processPayment, deleteTransaction, updateTransaction, getNextReceiptNoForMonth, saveData, getBillingSettings, InvoiceAllocationItem, apiFetch, isDateLocked } from '../services/storageService';
 import { generateWhatsAppLink, amountToWords, formatDate, formatCurrency, getTodayDateString, calculateMaintenanceForMonth, calculateParking2WForMonth, calculateTotalDueForMonth, getTransactionsForMonth, formatMonthLabel } from '../utils/helpers';
 import { downloadReceiptPNG } from '../utils/receiptImage';
 import { exportReceiptPDF } from '../utils/pdfExport';
-import { CheckCircle2, Share2, Search, ArrowRight, Trash2, Edit2, History, PlusCircle, AlertCircle, RefreshCw, Image as ImageIcon, Download, MessageCircle, Tag, UserCheck, CreditCard, FileText } from 'lucide-react';
+import { CheckCircle2, Share2, Search, ArrowRight, Trash2, Edit2, History, PlusCircle, AlertCircle, RefreshCw, Image as ImageIcon, Download, MessageCircle, Tag, UserCheck, CreditCard, FileText, Lock } from 'lucide-react';
 import { MAINTENANCE_AMOUNT } from '../constants';
 
 interface PaymentFormProps {
@@ -13,11 +13,14 @@ interface PaymentFormProps {
   refreshState: (newState: AppState) => void;
   initialTransactionToEdit?: Transaction | null;
   onClearEdit?: () => void;
+  currentUser: UserProfile;
 }
 
 type TabMode = 'NEW' | 'HISTORY';
 
-const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialTransactionToEdit, onClearEdit }) => {
+const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialTransactionToEdit, onClearEdit, currentUser }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isAuditor = currentUser.role === 'AUDITOR';
   const [activeTab, setActiveTab] = useState<TabMode>('NEW');
   const [collectionType, setCollectionType] = useState<'MAINTENANCE' | 'OTHER_INCOME'>('MAINTENANCE');
   
@@ -294,7 +297,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ state, refreshState, initialT
   // Auto-update amount and period remarks when selected flat changes
   useEffect(() => {
     if (selectedFlatId) {
-        fetch(`/api/outstanding-balances/${selectedFlatId}`)
+        apiFetch(`/api/outstanding-balances/${selectedFlatId}`)
             .then(res => res.json())
             .then(data => {
                 const sorted = [...data].sort((a, b) => a.month.localeCompare(b.month));
@@ -693,7 +696,7 @@ const intendedMonth = useMemo(() => {
       setStep(3);
 
       if (idsToDelete.length > 0) {
-        fetch('/api/delete-outstanding', {
+        apiFetch('/api/delete-outstanding', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ids: idsToDelete })
@@ -706,9 +709,13 @@ const intendedMonth = useMemo(() => {
     }
   };
 
+  const lockDate = billingSettings.lockBeforeDate;
+  const isOriginalTxLocked = editingTx ? isDateLocked(editingTx.date, lockDate, currentUser.role) : false;
+  const isFormDateLocked = isAuditor || isOriginalTxLocked || isDateLocked(paymentDate, lockDate, currentUser.role);
+
   const handlePayment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFlatId) return;
+    if (!selectedFlatId || isFormDateLocked) return;
     
     if (isPaidForMonth) {
         setShowDoublePaymentConfirm(true);
@@ -737,7 +744,7 @@ const intendedMonth = useMemo(() => {
 
   const handleUpdateTransaction = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingTx || !selectedFlatId) return;
+    if (!editingTx || !selectedFlatId || isFormDateLocked) return;
 
     const cleanMobile = sanitizeMobile(mobile);
     const flat = state.flats.find(f => f.id === selectedFlatId);
@@ -777,11 +784,12 @@ const intendedMonth = useMemo(() => {
   };
 
   const handleDelete = (tx: Transaction) => {
+    if (!isAdmin) return;
     setTxToDelete(tx);
   };
 
   const confirmDelete = () => {
-    if (!txToDelete) return;
+    if (!txToDelete || !isAdmin) return;
     try {
       const newState = deleteTransaction(state, txToDelete.id);
       refreshState(newState);
@@ -794,6 +802,7 @@ const intendedMonth = useMemo(() => {
   };
 
   const startEdit = (tx: Transaction) => {
+    if (isAuditor || isDateLocked(tx.date, lockDate, currentUser.role)) return;
     setEditingTx(tx);
     setSelectedFlatId(tx.flatId);
     setOwnerName(tx.ownerName);
@@ -836,6 +845,7 @@ const intendedMonth = useMemo(() => {
 
   const handleOtherIncomeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAuditor || isDateLocked(paymentDate, lockDate, currentUser.role)) return;
     const numAmount = Number(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       alert("Please enter a valid amount.");
@@ -1108,7 +1118,9 @@ const intendedMonth = useMemo(() => {
                 <p>No transactions found.</p>
               </div>
             ) : (
-              filteredHistory.map((tx, idx) => (
+              filteredHistory.map((tx, idx) => {
+                const lockedTx = isDateLocked(tx.date, lockDate, currentUser.role);
+                return (
                 <div key={tx.id || `${tx.receiptNo}-${tx.flatId}-${tx.date}-${idx}`} className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm transition-colors">
                   <div className="flex justify-between items-start mb-2">
                     <div className="flex items-center flex-wrap gap-1.5">
@@ -1117,6 +1129,11 @@ const intendedMonth = useMemo(() => {
                       {tx.invoiceIds && (
                         <span className="text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800/50">
                           {tx.invoiceIds}
+                        </span>
+                      )}
+                      {lockedTx && !isAdmin && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-800/50">
+                          <Lock size={10} /> Locked
                         </span>
                       )}
                     </div>
@@ -1142,23 +1159,28 @@ const intendedMonth = useMemo(() => {
                       <ImageIcon size={16} />
                       <span>Receipt</span>
                     </button>
-                    <button 
-                      onClick={() => startEdit(tx)}
-                      className="flex-1 flex items-center justify-center space-x-1 py-2 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 font-medium text-sm hover:bg-blue-100 dark:hover:bg-blue-900/40"
-                    >
-                      <Edit2 size={16} />
-                      <span>Edit</span>
-                    </button>
-                    <button 
-                      onClick={() => handleDelete(tx)}
-                      className="flex-1 flex items-center justify-center space-x-1 py-2 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 font-medium text-sm hover:bg-red-100 dark:hover:bg-red-900/40"
-                    >
-                      <Trash2 size={16} />
-                      <span>Delete</span>
-                    </button>
+                    {!isAuditor && !lockedTx && (
+                      <button 
+                        onClick={() => startEdit(tx)}
+                        className="flex-1 flex items-center justify-center space-x-1 py-2 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 font-medium text-sm hover:bg-blue-100 dark:hover:bg-blue-900/40"
+                      >
+                        <Edit2 size={16} />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                    {isAdmin && (
+                      <button 
+                        onClick={() => handleDelete(tx)}
+                        className="flex-1 flex items-center justify-center space-x-1 py-2 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 font-medium text-sm hover:bg-red-100 dark:hover:bg-red-900/40"
+                      >
+                        <Trash2 size={16} />
+                        <span>Delete</span>
+                      </button>
+                    )}
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -1558,10 +1580,22 @@ const intendedMonth = useMemo(() => {
               </div>
             </div>
 
+            {isFormDateLocked && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+                <Lock size={15} className="shrink-0" />
+                <span>
+                  {isAuditor
+                    ? 'Auditor accounts have read-only access.'
+                    : `Financial period is locked on or before ${lockDate}. Only Admin can add or edit receipts in a locked period.`}
+                </span>
+              </div>
+            )}
+
             <div className="pt-1">
               <button
                 type="submit"
-                className="w-full bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold py-3 rounded-xl shadow-lg shadow-blue-500/20 active:scale-[0.99] transition-all flex items-center justify-center space-x-2 text-sm"
+                disabled={isFormDateLocked}
+                className="w-full bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold py-3 rounded-xl shadow-lg shadow-blue-500/20 active:scale-[0.99] transition-all flex items-center justify-center space-x-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CheckCircle2 size={18} />
                 <span>{editingTx ? 'Update Receipt' : `Generate Receipt #${previewReceiptNo}`}</span>
@@ -2027,9 +2061,21 @@ const intendedMonth = useMemo(() => {
                 </div>
               </div>
 
+              {(isAuditor || isDateLocked(paymentDate, lockDate, currentUser.role)) && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+                  <Lock size={15} className="shrink-0" />
+                  <span>
+                    {isAuditor
+                      ? 'Auditor accounts have read-only access.'
+                      : `Financial period is locked on or before ${lockDate}. Only Admin can record entries in a locked period.`}
+                  </span>
+                </div>
+              )}
+
               <button
                 type="submit"
-                className="w-full bg-amber-700 hover:bg-amber-800 text-white font-black py-4 rounded-xl shadow-lg shadow-amber-800/20 active:scale-[0.98] transition-all uppercase tracking-wider text-sm flex items-center justify-center space-x-2"
+                disabled={isAuditor || isDateLocked(paymentDate, lockDate, currentUser.role)}
+                className="w-full bg-amber-700 hover:bg-amber-800 text-white font-black py-4 rounded-xl shadow-lg shadow-amber-800/20 active:scale-[0.98] transition-all uppercase tracking-wider text-sm flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <PlusCircle size={18} />
                 <span>SUBMIT INCOME ENTRY</span>

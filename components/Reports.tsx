@@ -1,10 +1,10 @@
 
-import React, { useMemo, useState } from 'react';
-import { AppState, Invoice, PaymentStatus, Transaction } from '../types';
-import { generateMonthlyInvoicesForMonth, getBillingSettings, updateInvoiceRecord } from '../services/storageService';
+import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import { AppState, Invoice, PaymentStatus, Transaction, UserProfile, ActivityLogEntry } from '../types';
+import { generateMonthlyInvoicesForMonth, getBillingSettings, updateInvoiceRecord, fetchActivityLogs, isDateLocked } from '../services/storageService';
 import { formatCurrency, formatDate, generateWhatsAppLink, getTodayDateString, generateReminderLink, generateSmartBillLink, getOutstandingBreakdown, generateDetailedReminderLink, calculateExpectedTotalBefore, calculateMaintenanceForMonth, calculateParking2WForMonth, getTransactionsForMonth, parseMonthsFromRemarks, shiftMonthString, formatMonthLabel, parseLocalDate, getWhatsAppChatUrl } from '../utils/helpers';
 import { exportVectorPDF, exportIndividualDemandPDF, exportConsolidatedDemandPDF, formatPdfCurrency, formatPdfDate, formatPdfShortDate } from '../utils/pdfExport';
-import { Users, Clock, AlertCircle, Share2, Edit2, Calendar, Download, MessageCircle, FileText, CheckCircle2, CalendarDays, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Sparkles, Search, X, ScrollText, Bike, Banknote, AlertTriangle, PlusCircle } from 'lucide-react';
+import { Users, Clock, AlertCircle, Share2, Edit2, Calendar, Download, MessageCircle, FileText, CheckCircle2, CalendarDays, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Sparkles, Search, X, ScrollText, Bike, Banknote, AlertTriangle, PlusCircle, Lock, Activity, RefreshCw } from 'lucide-react';
 import { MAINTENANCE_AMOUNT, TOTAL_4W_STICKERS } from '../constants';
 
 interface ReportsProps {
@@ -12,6 +12,7 @@ interface ReportsProps {
   view: 'REPORTS' | 'UNPAID_LIST';
   refreshState?: (newState: AppState) => void;
   onEditTransaction?: (tx: Transaction) => void;
+  currentUser: UserProfile;
 }
 
 
@@ -22,10 +23,14 @@ const formatShortDate = (dateStr: string) => {
     return `${d.getDate()}-${d.getMonth() + 1}-${d.getFullYear().toString().slice(2)}`;
 };
 
-const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTransaction }) => {
-  const [activeTab, setActiveTab] = useState<'DAILY' | 'DAILY_CASH' | 'UNPAID' | 'OUTSTANDING' | 'AUDIT' | 'BILLING' | 'PARKING' | 'BANK_TRANSFER' | 'OWNERS' | 'TENANTS' | 'ADVANCE' | 'STATEMENT'>(view === 'UNPAID_LIST' ? 'UNPAID' : 'DAILY');
+const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTransaction, currentUser }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isAuditor = currentUser.role === 'AUDITOR';
+  const canViewActivityLog = isAdmin || isAuditor;
+  const [activeTab, setActiveTab] = useState<'DAILY' | 'DAILY_CASH' | 'UNPAID' | 'OUTSTANDING' | 'AUDIT' | 'BILLING' | 'PARKING' | 'BANK_TRANSFER' | 'OWNERS' | 'TENANTS' | 'ADVANCE' | 'STATEMENT' | 'ACTIVITY_LOG'>(view === 'UNPAID_LIST' ? 'UNPAID' : 'DAILY');
   
   const billingSettings = useMemo(() => getBillingSettings(state), [state]);
+  const lockDate = billingSettings.lockBeforeDate;
 
   // Date Range State for Collection Report
   const [fromDate, setFromDate] = useState<string>(getTodayDateString());
@@ -76,6 +81,39 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
   const [statementSearchError, setStatementSearchError] = useState<string>('');
   const [statementMatches, setStatementMatches] = useState<AppState['flats']>([]);
   const [showStatementDropdown, setShowStatementDropdown] = useState<boolean>(false);
+
+  // Activity Log State (ADMIN & AUDITOR)
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [logSearch, setLogSearch] = useState('');
+  const [logFromDate, setLogFromDate] = useState('');
+  const [logToDate, setLogToDate] = useState('');
+
+  const loadActivityLogs = useCallback(async () => {
+    if (!canViewActivityLog) return;
+    setLogsLoading(true);
+    setLogsError(null);
+    try {
+      const entries = await fetchActivityLogs({
+        search: logSearch.trim() || undefined,
+        fromDate: logFromDate || undefined,
+        toDate: logToDate || undefined,
+        limit: 250,
+      });
+      setActivityLogs(entries);
+    } catch (err: any) {
+      setLogsError(err?.message || 'Failed to load activity log');
+    } finally {
+      setLogsLoading(false);
+    }
+  }, [canViewActivityLog, logSearch, logFromDate, logToDate]);
+
+  useEffect(() => {
+    if (activeTab === 'ACTIVITY_LOG' && canViewActivityLog) {
+      loadActivityLogs();
+    }
+  }, [activeTab, canViewActivityLog, loadActivityLogs]);
 
   const handlePrevMonth = () => {
     setUnpaidMonth(prev => shiftMonthString(prev, -1));
@@ -1097,6 +1135,38 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
       return;
     }
 
+    if (activeTab === 'ACTIVITY_LOG') {
+      exportVectorPDF({
+        filename: `Activity_Log_${getTodayDateString()}.pdf`,
+        title: 'User Activity & Audit Log',
+        subtitle: `Generated: ${formatPdfDate(getTodayDateString())}  |  Entries: ${activityLogs.length}`,
+        orientation: 'landscape',
+        summary: [
+          { label: 'Records Exported', value: `${activityLogs.length}` },
+          { label: 'Requested By', value: `${currentUser.fullName} (${currentUser.role})` },
+        ],
+        sections: [
+          {
+            columns: [
+              { header: 'Timestamp', width: 38 },
+              { header: 'User', width: 34 },
+              { header: 'Role', width: 22 },
+              { header: 'Action', width: 38 },
+              { header: 'Summary' },
+            ],
+            rows: activityLogs.map((l) => [
+              new Date(l.timestamp).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }),
+              l.username,
+              l.userRole,
+              l.action,
+              l.summary,
+            ]),
+          },
+        ],
+      });
+      return;
+    }
+
     // AUDIT
     const surplus = auditData.totalIncome - auditData.totalExpense;
     const incomeRows: (string | number)[][] = [
@@ -1291,7 +1361,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                         {formatCurrency(t.amount)}
                     </div>
                     <div className="w-20 shrink-0 flex justify-end space-x-1 no-print">
-                        {onEditTransaction && (
+                        {onEditTransaction && !isAuditor && !isDateLocked(t.date, lockDate, currentUser.role) && (
                           <button 
                             onClick={() => onEditTransaction(t)}
                             className="text-blue-600 dark:text-blue-400 p-1.5 hover:bg-blue-100 dark:hover:bg-blue-900/30 rounded-lg transition-colors"
@@ -1546,7 +1616,10 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
      setTimeout(() => setBillingNotice(null), 5000);
    };
 
+   const isBillingMonthLocked = isDateLocked(billingMonth, lockDate, currentUser.role);
+
    const handleOpenInvoiceEdit = (inv: Invoice) => {
+     if (isAuditor || isBillingMonthLocked) return;
      setEditingInvoice(inv);
      setEditInvMaint(inv.maintenanceAmount);
      setEditInvPark(inv.parking2WAmount);
@@ -1556,7 +1629,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
 
    const handleSaveInvoiceEdit = (e: React.FormEvent) => {
      e.preventDefault();
-     if (!editingInvoice || !refreshState) return;
+     if (!editingInvoice || !refreshState || isAuditor || isBillingMonthLocked) return;
      const newState = updateInvoiceRecord(state, editingInvoice.id, {
        maintenanceAmount: Math.max(0, Number(editInvMaint) || 0),
        parking2WAmount: Math.max(0, Number(editInvPark) || 0),
@@ -1674,7 +1747,12 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
               </p>
           </div>
           <div className="flex items-center gap-2">
-            {isModernPeriod && ungeneratedCount > 0 && refreshState && (
+            {isModernPeriod && isBillingMonthLocked && !isAdmin && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                <Lock size={12} /> Locked Period
+              </span>
+            )}
+            {isModernPeriod && ungeneratedCount > 0 && refreshState && !isAuditor && !isBillingMonthLocked && (
               <button
                 onClick={handleGenerateInvoicesForBillingMonth}
                 className="flex items-center space-x-1.5 text-white bg-emerald-600 px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-emerald-700 shadow-md transition-colors"
@@ -1846,7 +1924,7 @@ const Reports: React.FC<ReportsProps> = ({ state, view, refreshState, onEditTran
                   </td>
                   <td className="py-3 px-3 text-center no-print">
                     <div className="flex items-center justify-center gap-1">
-                      {flat.invoice && flat.invoice.status !== 'PAID' && refreshState && (
+                      {flat.invoice && flat.invoice.status !== 'PAID' && refreshState && !isAuditor && !isBillingMonthLocked && (
                         <button
                           type="button"
                           onClick={() => handleOpenInvoiceEdit(flat.invoice!)}
@@ -2594,8 +2672,14 @@ const renderBankTransferReport = () => {
                <div className="divide-y divide-slate-100 dark:divide-slate-800 print:divide-black">
                   {bankTransferData.length === 0 ? (
                      <div className="p-12 text-center text-slate-400 dark:text-slate-500 text-sm font-medium">No bank transfers found for this month.</div>
-                  ) : bankTransferData.map((t, idx) => (
-                    <div key={t.id || `${t.receiptNo}-${t.flatId}-${t.date}-${idx}`} className="flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2 cursor-pointer" onClick={() => onEditTransaction && onEditTransaction(t)}>
+                  ) : bankTransferData.map((t, idx) => {
+                    const canEditBankTx = Boolean(onEditTransaction && !isAuditor && !isDateLocked(t.date, lockDate, currentUser.role));
+                    return (
+                    <div
+                      key={t.id || `${t.receiptNo}-${t.flatId}-${t.date}-${idx}`}
+                      className={`flex items-center p-4 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors print:p-2 ${canEditBankTx ? 'cursor-pointer' : ''}`}
+                      onClick={() => { if (canEditBankTx && onEditTransaction) onEditTransaction(t); }}
+                    >
                       <div className="w-12 shrink-0 font-mono text-slate-400 dark:text-slate-500 print:text-black">#{t.receiptNo}</div>
                       <div className="w-20 shrink-0 text-slate-500 dark:text-slate-400 print:text-black">{formatShortDate(t.date)}</div>
                       <div className="w-16 shrink-0 font-black text-slate-800 dark:text-white print:text-black">{t.flatNumber}</div>
@@ -2606,7 +2690,8 @@ const renderBankTransferReport = () => {
                          {formatCurrency(t.amount)}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                </div>
                
                {bankTransferData.length > 0 && (
@@ -2890,7 +2975,7 @@ const renderBankTransferReport = () => {
                       </td>
                       <td className="py-3 px-3 text-center no-print">
                         <div className="flex justify-center space-x-1">
-                          {onEditTransaction && (
+                          {onEditTransaction && !isAuditor && !isDateLocked(t.date, lockDate, currentUser.role) && (
                             <button
                               onClick={() => onEditTransaction(t)}
                               className="text-blue-600 dark:text-blue-400 p-1.5 hover:bg-blue-100 dark:hover:bg-blue-900/30 rounded-lg transition-colors"
@@ -2962,6 +3047,111 @@ const renderBankTransferReport = () => {
     </div>
   );
 
+  const renderActivityLog = () => (
+    <div className="space-y-4">
+      <div className="flex flex-wrap justify-between items-center gap-2 no-print">
+        <div>
+          <h2 className="text-lg font-bold text-slate-800 dark:text-white flex items-center gap-2">
+            <Activity size={18} className="text-amber-600" />
+            Activity & Audit Log
+          </h2>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Records logins, receipts, flats, invoices, settings, and security events.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={loadActivityLogs}
+            disabled={logsLoading}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            <RefreshCw size={14} className={logsLoading ? 'animate-spin' : ''} />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm"
+          >
+            <Download size={14} />
+            <span>PDF</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-2.5 no-print">
+        <div className="relative sm:col-span-2">
+          <Search size={15} className="absolute left-3 top-3 text-slate-400" />
+          <input
+            type="text"
+            value={logSearch}
+            onChange={(e) => setLogSearch(e.target.value)}
+            placeholder="Filter by username, action, summary..."
+            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+        <input
+          type="date"
+          value={logFromDate}
+          onChange={(e) => setLogFromDate(e.target.value)}
+          className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white outline-none"
+          title="From Date"
+        />
+        <input
+          type="date"
+          value={logToDate}
+          onChange={(e) => setLogToDate(e.target.value)}
+          className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white outline-none"
+          title="To Date"
+        />
+      </div>
+
+      {logsError && (
+        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-xs font-bold text-red-700 dark:text-red-300">
+          {logsError}
+        </div>
+      )}
+
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        {logsLoading ? (
+          <div className="p-10 text-center text-xs font-bold text-slate-400">Loading activity logs...</div>
+        ) : activityLogs.length === 0 ? (
+          <div className="p-10 text-center text-xs font-bold text-slate-400">No activity log entries found.</div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {activityLogs.map((entry) => (
+              <div key={entry.id} className="p-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-black text-slate-800 dark:text-white">{entry.userFullName || entry.username}</span>
+                    <span className="text-[10px] font-mono text-slate-400">@{entry.username}</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase">
+                      {entry.userRole}
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 uppercase border border-amber-200/70 dark:border-amber-800/40">
+                      {entry.action}
+                    </span>
+                    {entry.entityType && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300">
+                        {entry.entityType}{entry.entityId ? ` #${entry.entityId}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                    {new Date(entry.timestamp).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words">{entry.summary}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex flex-col h-full bg-slate-50 dark:bg-slate-950 transition-colors">
        <div className="bg-white dark:bg-slate-900 px-4 py-3 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-10 shadow-sm no-print transition-colors">
@@ -3021,6 +3211,12 @@ const renderBankTransferReport = () => {
                 <FileText size={14} className="mr-2 hidden sm:inline" />
                 Bank Transfer
              </button>
+             {canViewActivityLog && (
+               <button onClick={() => setActiveTab('ACTIVITY_LOG')} className={`flex-1 min-w-[110px] py-2.5 rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center transition-all ${activeTab === 'ACTIVITY_LOG' ? 'bg-white dark:bg-slate-700 text-amber-600 dark:text-amber-400 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}>
+                  <Activity size={14} className="mr-2 hidden sm:inline" />
+                  Activity Log
+               </button>
+             )}
           </div>
        </div>
        <div className="flex-1 overflow-y-auto p-4" id="printable-section">
@@ -3038,6 +3234,7 @@ const renderBankTransferReport = () => {
           {activeTab === 'ADVANCE' && renderAdvanceReport()}
           {activeTab === 'AUDIT' && renderAuditReport()}
           {activeTab === 'BANK_TRANSFER' && renderBankTransferReport()}
+          {activeTab === 'ACTIVITY_LOG' && canViewActivityLog && renderActivityLog()}
        </div>
     </div>
   );

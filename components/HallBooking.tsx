@@ -1,19 +1,23 @@
 
 import React, { useState, useMemo } from 'react';
-import { AppState, HallBooking as HallBookingType } from '../types';
-import { addHallBooking, deleteHallBooking, updateHallBookingDetails } from '../services/storageService';
+import { AppState, HallBooking as HallBookingType, UserProfile } from '../types';
+import { addHallBooking, deleteHallBooking, updateHallBookingDetails, isDateLocked } from '../services/storageService';
 import { formatDate, formatCurrency, getTodayDateString } from '../utils/helpers';
-import { Search, Plus, Calendar, Trash2, Share2, ArrowRight, PartyPopper, Home, CheckCircle2, X, Edit2, CalendarDays, Sparkles, MessageCircle } from 'lucide-react';
+import { Search, Plus, Calendar, Trash2, Share2, ArrowRight, PartyPopper, Home, CheckCircle2, X, Edit2, CalendarDays, Sparkles, MessageCircle, Lock } from 'lucide-react';
 import { BUILDING_NAME } from '../constants';
 
 interface HallBookingProps {
   state: AppState;
   refreshState: (newState: AppState) => void;
+  currentUser: UserProfile;
 }
 
 type Mode = 'DASHBOARD' | 'FORM';
 
-const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
+const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState, currentUser }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isAuditor = currentUser.role === 'AUDITOR';
+  const lockDate = state.billingSettings?.lockBeforeDate;
   const [mode, setMode] = useState<Mode>('DASHBOARD');
   
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -73,9 +77,12 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
     setMode('FORM');
   };
 
+  const editingOriginal = editingId ? (state.hallBookings || []).find(b => b.id === editingId) : null;
+  const isFormDateLocked = isAuditor || (editingOriginal ? isDateLocked(editingOriginal.bookingDate, lockDate, currentUser.role) : false) || isDateLocked(bookingDate, lockDate, currentUser.role);
+
   const handleBookingSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFlatId || amount === '') return;
+    if (!selectedFlatId || amount === '' || isFormDateLocked) return;
 
     const flat = state.flats.find(f => f.id === selectedFlatId);
     if (!flat) return;
@@ -107,6 +114,7 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
   };
 
   const handleDelete = (id: string) => {
+    if (!isAdmin) return;
     if (window.confirm("Are you sure you want to delete this booking entry?")) {
       const newState = deleteHallBooking(state, id);
       refreshState(newState);
@@ -252,7 +260,18 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
                     </div>
                 </div>
 
-                <button type="submit" className="w-full bg-slate-900 dark:bg-white text-white dark:text-black py-4 rounded-2xl font-black uppercase tracking-widest shadow-xl flex items-center justify-center space-x-2 active:scale-95 transition-all">
+                {isFormDateLocked && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+                    <Lock size={15} className="shrink-0" />
+                    <span>
+                      {isAuditor
+                        ? 'Auditor accounts have read-only access.'
+                        : `This date is locked (on or before ${lockDate}). Only Admin can modify bookings in a locked period.`}
+                    </span>
+                  </div>
+                )}
+
+                <button type="submit" disabled={isFormDateLocked} className="w-full bg-slate-900 dark:bg-white text-white dark:text-black py-4 rounded-2xl font-black uppercase tracking-widest shadow-xl flex items-center justify-center space-x-2 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed">
                    <CheckCircle2 size={20} />
                    <span>{editingId ? 'Update Booking' : 'Confirm Booking'}</span>
                 </button>
@@ -270,9 +289,11 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
              <CalendarDays size={20} className="mr-2 text-purple-600" />
              Hall Bookings
           </h2>
-          <button onClick={() => setMode('FORM')} className="bg-purple-600 text-white p-2.5 rounded-xl shadow-lg shadow-purple-200 dark:shadow-none active:scale-95 transition-all">
-             <Plus size={20} />
-          </button>
+          {!isAuditor && (
+            <button onClick={() => setMode('FORM')} className="bg-purple-600 text-white p-2.5 rounded-xl shadow-lg shadow-purple-200 dark:shadow-none active:scale-95 transition-all">
+               <Plus size={20} />
+            </button>
+          )}
        </div>
 
        <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-24">
@@ -282,7 +303,9 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
                    <Calendar size={32} />
                 </div>
                 <p className="text-slate-500 font-bold">No bookings recorded yet.</p>
-                <button onClick={() => setMode('FORM')} className="mt-4 text-purple-600 font-bold underline">Create your first booking</button>
+                {!isAuditor && (
+                  <button onClick={() => setMode('FORM')} className="mt-4 text-purple-600 font-bold underline">Create your first booking</button>
+                )}
              </div>
           ) : (
             sortedBookings.map(booking => {
@@ -333,12 +356,16 @@ const HallBooking: React.FC<HallBookingProps> = ({ state, refreshState }) => {
                                <a href={generateWhatsAppReceipt(booking)} title="Share with Member" target="_blank" rel="noreferrer" className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors">
                                   <Share2 size={16} />
                                </a>
-                               <button onClick={() => startEdit(booking)} className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors">
-                                  <Edit2 size={16} />
-                               </button>
-                               <button onClick={() => handleDelete(booking.id)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors">
-                                  <Trash2 size={16} />
-                               </button>
+                               {!isAuditor && !isDateLocked(booking.bookingDate, lockDate, currentUser.role) && (
+                                 <button onClick={() => startEdit(booking)} className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors">
+                                    <Edit2 size={16} />
+                                 </button>
+                               )}
+                               {isAdmin && (
+                                 <button onClick={() => handleDelete(booking.id)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors">
+                                    <Trash2 size={16} />
+                                 </button>
+                               )}
                             </div>
                          </div>
                       </div>

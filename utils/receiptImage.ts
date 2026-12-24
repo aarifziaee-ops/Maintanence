@@ -1,4 +1,25 @@
 import { amountToWords, formatCurrency } from './helpers';
+import { WHITE_LOGO_DATA_URL } from './logoAssets';
+
+let cachedLogoImg: HTMLImageElement | null = null;
+const ensureLogoImage = (): Promise<HTMLImageElement | null> => {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return Promise.resolve(null);
+  if (cachedLogoImg && cachedLogoImg.complete && cachedLogoImg.naturalWidth > 0) {
+    return Promise.resolve(cachedLogoImg);
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      cachedLogoImg = img;
+      resolve(img);
+    };
+    img.onerror = () => resolve(null);
+    img.src = WHITE_LOGO_DATA_URL;
+  });
+};
+if (typeof window !== 'undefined') {
+  ensureLogoImage();
+}
 
 export interface ReceiptData {
   receiptNo: number;
@@ -67,14 +88,17 @@ export const drawReceiptToCanvas = (data: ReceiptData): HTMLCanvasElement => {
   }
 
   // 3. Header Section
+  if (cachedLogoImg && cachedLogoImg.complete && cachedLogoImg.naturalWidth > 0) {
+    ctx.drawImage(cachedLogoImg, 24, 16, 40, 40);
+  }
   ctx.textAlign = 'center';
   ctx.fillStyle = '#0f172a';
   ctx.font = '900 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('CONTINENTAL HEIGHTS', width / 2, 38);
+  ctx.fillText('CONTINENTAL HEIGHTS', width / 2 + 10, 38);
 
   ctx.fillStyle = '#64748b';
   ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('B WING • MAINTENANCE RECEIPT', width / 2, 54);
+  ctx.fillText('B WING • MAINTENANCE RECEIPT', width / 2 + 10, 54);
 
   // Header Divider
   ctx.strokeStyle = '#f1f5f9';
@@ -240,6 +264,7 @@ export const drawReceiptToCanvas = (data: ReceiptData): HTMLCanvasElement => {
  * Converts canvas to Blob safely across all platforms.
  */
 export const getReceiptBlob = async (data: ReceiptData): Promise<Blob | null> => {
+  await ensureLogoImage();
   const canvas = drawReceiptToCanvas(data);
   return new Promise((resolve) => {
     canvas.toBlob((blob) => {

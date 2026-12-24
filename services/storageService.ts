@@ -1,6 +1,153 @@
-import { AppState, BillingSettings, FinancialRecord, Flat, HallBooking, Invoice, PaymentStatus, Transaction, Vendor } from '../types';
+import { ActivityLogEntry, AppState, BillingSettings, FinancialRecord, Flat, HallBooking, Invoice, PaymentStatus, Transaction, UserProfile, UserRole, Vendor } from '../types';
 import { STORAGE_KEY } from '../constants';
 import { calculateMaintenanceForMonth, calculateParking2WForMonth, computeAdvanceCreditForMonth, DEFAULT_BILLING_SETTINGS } from '../utils/helpers';
+
+// In-memory session bearer token (never stored in localStorage/sessionStorage)
+let inMemoryAuthToken: string | null = null;
+const SNAPSHOT_KEY = 'ch_manager_snapshot_v1';
+const SNAPSHOT_TS_KEY = 'ch_manager_snapshot_ts_v1';
+
+export const setAuthToken = (token: string | null) => {
+  inMemoryAuthToken = token;
+};
+
+export const getAuthToken = (): string | null => inMemoryAuthToken;
+
+export const clearLocalCaches = () => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(SNAPSHOT_KEY);
+      localStorage.removeItem(SNAPSHOT_TS_KEY);
+    }
+  } catch (_) {}
+};
+
+export const apiFetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+  const headers = new Headers(init.headers || {});
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  if (inMemoryAuthToken) {
+    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  }
+  const res = await fetch(input, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+  if (res.status === 401 && typeof window !== 'undefined') {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (!urlStr.includes('/api/auth/login') && !urlStr.includes('/api/auth/me') && !urlStr.includes('/api/auth/status')) {
+      inMemoryAuthToken = null;
+      window.dispatchEvent(new CustomEvent('auth-expired'));
+    }
+  }
+  return res;
+};
+
+export const fetchAuthStatus = async (): Promise<{ hasUsers: boolean }> => {
+  const res = await apiFetch('/api/auth/status');
+  if (!res.ok) throw new Error('Unable to check login status');
+  return await res.json();
+};
+
+export const setupInitialAdmin = async (payload: { username: string; fullName: string; designation?: string; password: string }): Promise<UserProfile> => {
+  const res = await apiFetch('/api/auth/setup-admin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to create Admin account');
+  setAuthToken(data.token || null);
+  return data.user as UserProfile;
+};
+
+export const loginUser = async (username: string, password: string): Promise<UserProfile> => {
+  const res = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Invalid User ID or Password');
+  setAuthToken(data.token || null);
+  return data.user as UserProfile;
+};
+
+export const fetchCurrentUser = async (): Promise<UserProfile | null> => {
+  const res = await apiFetch('/api/auth/me');
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  if (data?.token) setAuthToken(data.token);
+  return (data?.user as UserProfile) || null;
+};
+
+export const logoutUser = async (): Promise<void> => {
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } catch (_) {}
+  setAuthToken(null);
+  clearLocalCaches();
+};
+
+export const changeMyPassword = async (currentPassword: string, newPassword: string): Promise<void> => {
+  const res = await apiFetch('/api/auth/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to update password');
+};
+
+export const fetchUsersList = async (): Promise<UserProfile[]> => {
+  const res = await apiFetch('/api/users');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load users');
+  return data.users || [];
+};
+
+export const createUserProfile = async (payload: { username: string; fullName: string; designation?: string; role: UserRole; password: string }): Promise<UserProfile> => {
+  const res = await apiFetch('/api/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to create user');
+  return data.user as UserProfile;
+};
+
+export const updateUserProfile = async (id: string, updates: { fullName?: string; designation?: string; role?: UserRole; isActive?: boolean; password?: string }): Promise<UserProfile> => {
+  const res = await apiFetch(`/api/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to update user');
+  return data.user as UserProfile;
+};
+
+export const fetchParkingDirectory = async (): Promise<Flat[]> => {
+  const res = await apiFetch('/api/parking-directory');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load parking directory');
+  return (data.flats || []) as Flat[];
+};
+
+export const fetchActivityLogs = async (params: { search?: string; fromDate?: string; toDate?: string; action?: string; limit?: number } = {}): Promise<ActivityLogEntry[]> => {
+  const qs = new URLSearchParams();
+  if (params.search) qs.set('search', params.search);
+  if (params.fromDate) qs.set('fromDate', params.fromDate);
+  if (params.toDate) qs.set('toDate', params.toDate);
+  if (params.action) qs.set('action', params.action);
+  if (params.limit) qs.set('limit', String(params.limit));
+  const res = await apiFetch(`/api/activity-logs?${qs.toString()}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load activity logs');
+  return (data.logs || []) as ActivityLogEntry[];
+};
 
 export const loadData = async (): Promise<AppState> => {
   const maxAttempts = 3;
@@ -10,7 +157,7 @@ export const loadData = async (): Promise<AppState> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
     try {
-      const res = await fetch('/api/state', { signal: controller.signal });
+      const res = await apiFetch('/api/state', { signal: controller.signal });
       clearTimeout(timer);
       if (res.ok) {
         const data = await res.json();
@@ -20,6 +167,11 @@ export const loadData = async (): Promise<AppState> => {
           }
         } catch (_) {}
         return data as AppState;
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.error || `Access denied (HTTP ${res.status})`);
       }
 
       let serverMsg = `HTTP ${res.status}`;
@@ -35,6 +187,9 @@ export const loadData = async (): Promise<AppState> => {
       lastError = err?.name === 'AbortError'
         ? new Error('Server connection timed out. The database may be waking up.')
         : (err instanceof Error ? err : new Error(String(err)));
+      if (err?.message?.includes('Access denied') || err?.message?.includes('Authentication required') || err?.message?.includes('Permission denied')) {
+        throw lastError;
+      }
     }
 
     if (attempt < maxAttempts) {
@@ -69,7 +224,7 @@ const sendSaveRequest = async (state: AppState, retries = 3): Promise<void> => {
 
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -82,8 +237,20 @@ const sendSaveRequest = async (state: AppState, retries = 3): Promise<void> => {
         }
         return;
       }
-      throw new Error(`Save failed with HTTP ${res.status}`);
-    } catch (err) {
+      const errBody = await res.json().catch(() => ({}));
+      const errMsg = errBody?.error || `Save failed with HTTP ${res.status}`;
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sync-status', { detail: 'ERROR' }));
+          window.dispatchEvent(new CustomEvent('save-permission-error', { detail: errMsg }));
+        }
+        throw new Error(errMsg);
+      }
+      throw new Error(errMsg);
+    } catch (err: any) {
+      if (err?.message?.includes('Locked Period') || err?.message?.includes('Permission denied') || err?.message?.includes('Only Admin')) {
+        throw err;
+      }
       if (attempt < retries) {
         await new Promise(resolve => setTimeout(resolve, attempt * 500));
       } else {
@@ -106,7 +273,7 @@ export const saveData = async (state: AppState): Promise<void> => {
 
   latestStateToSave = state;
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     if (saveTimeout) {
       clearTimeout(saveTimeout);
     }
@@ -119,10 +286,10 @@ export const saveData = async (state: AppState): Promise<void> => {
       }
       try {
         await sendSaveRequest(stateToCommit);
+        resolve();
       } catch (err) {
         console.warn("Save exception:", err);
-      } finally {
-        resolve();
+        reject(err);
       }
     }, 150);
   });
@@ -131,7 +298,7 @@ export const saveData = async (state: AppState): Promise<void> => {
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     if (latestStateToSave) {
-      saveData(latestStateToSave);
+      saveData(latestStateToSave).catch(() => {});
     }
   });
 }
@@ -269,8 +436,32 @@ export const setLastReceiptNo = (state: AppState, newLastReceiptNo: number) => {
   return newState;
 };
 
-const SNAPSHOT_KEY = 'ch_manager_snapshot_v1';
-const SNAPSHOT_TS_KEY = 'ch_manager_snapshot_ts_v1';
+export const isDateLocked = (dateOrMonth: string, lockBeforeDate?: string, role?: UserRole): boolean => {
+  if (!lockBeforeDate || role === 'ADMIN') return false;
+  const val = (dateOrMonth || '').trim();
+  if (!val) return false;
+  if (val.length === 7) {
+    return val <= lockBeforeDate.slice(0, 7);
+  }
+  return val.slice(0, 10) <= lockBeforeDate.slice(0, 10);
+};
+
+export const downloadRestorePoint = async (): Promise<void> => {
+  const res = await apiFetch('/api/restore-point');
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Failed to download backup');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'restore_point_pre_parking_2027.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+};
 
 export const getCloudConfig = (): any | null => null;
 export const saveCloudConfig = (config: any) => {};

@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable, { CellHookData, UserOptions } from 'jspdf-autotable';
 import { amountToWords, parseLocalDate } from './helpers';
+import { WHITE_LOGO_DATA_URL } from './logoAssets';
 
 export interface PdfSummaryItem {
   label: string;
@@ -79,6 +80,10 @@ export const exportVectorPDF = (options: PdfDocumentOptions): void => {
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.7);
   doc.line(marginX, cursorY - 4, pageWidth - marginX, cursorY - 4);
+
+  try {
+    doc.addImage(WHITE_LOGO_DATA_URL, 'PNG', marginX, cursorY - 2, 13, 13);
+  } catch (_) {}
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
@@ -350,6 +355,10 @@ export const exportReceiptPDF = (data: ReceiptPdfInput): void => {
   // Top blue accent bar
   doc.setFillColor(37, 99, 235);
   doc.rect(0, 0, pageWidth, 4, 'F');
+
+  try {
+    doc.addImage(WHITE_LOGO_DATA_URL, 'PNG', marginX, y - 4, 13, 13);
+  } catch (_) {}
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);

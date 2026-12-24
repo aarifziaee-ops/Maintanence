@@ -1,12 +1,12 @@
 
 // Added missing React and hook imports
 import React, { useState, useEffect, useMemo } from 'react';
-import { AppState, FinancialRecord } from '../types';
+import { AppState, FinancialRecord, UserProfile } from '../types';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import { formatCurrency, formatDate, getTodayDateString, calculateExpectedTotalBefore, shiftMonthString, formatMonthLabel, parseLocalDate } from '../utils/helpers';
 import { exportVectorPDF, formatPdfCurrency, formatPdfShortDate } from '../utils/pdfExport';
-import { Wallet, Plus, Trash2, Edit2, ChevronLeft, ChevronRight, IndianRupee, ArrowUpRight, ArrowDownRight, Download, Search, BookOpen, Tags, ChevronRight as ChevronRightIcon, ArrowLeft, Layers } from 'lucide-react';
-import { deleteFinancialRecord } from '../services/storageService';
+import { Wallet, Plus, Trash2, Edit2, ChevronLeft, ChevronRight, IndianRupee, ArrowUpRight, ArrowDownRight, Download, Search, BookOpen, Tags, ChevronRight as ChevronRightIcon, ArrowLeft, Layers, Lock } from 'lucide-react';
+import { deleteFinancialRecord, isDateLocked } from '../services/storageService';
 import ConfirmModal from './ConfirmModal';
 
 interface FinanceDashboardProps {
@@ -14,11 +14,15 @@ interface FinanceDashboardProps {
   refreshState: (newState: AppState) => void;
   onAddTransaction: () => void;
   onEditTransaction: (record: FinancialRecord) => void;
+  currentUser: UserProfile;
 }
 
 type FinanceTab = 'OVERVIEW' | 'TRANSACTIONS' | 'LEDGER';
 
-const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState, onAddTransaction, onEditTransaction }) => {
+const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState, onAddTransaction, onEditTransaction, currentUser }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isAuditor = currentUser.role === 'AUDITOR';
+  const lockDate = state.billingSettings?.lockBeforeDate;
   const [activeTab, setActiveTab] = useState<FinanceTab>('OVERVIEW');
   const [recordToDelete, setRecordToDelete] = useState<FinancialRecord | null>(null);
 
@@ -258,11 +262,12 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
   };
 
   const handleDelete = (record: FinancialRecord) => {
+    if (!isAdmin) return;
     setRecordToDelete(record);
   };
 
   const confirmDelete = () => {
-    if (recordToDelete) {
+    if (recordToDelete && isAdmin) {
       const newState = deleteFinancialRecord(state, recordToDelete.id);
       refreshState(newState);
       setRecordToDelete(null);
@@ -382,12 +387,26 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
                         <p className={`text-sm font-black ${record.type === 'INCOME' ? 'text-green-600' : 'text-red-600'}`}>
                           {record.type === 'INCOME' ? '+' : '-'}{formatCurrency(record.amount)}
                         </p>
-                        {record.canEdit && (
-                        <div className="flex space-x-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity mt-1">
-                            <button onClick={() => onEditTransaction(record as FinancialRecord)} className="p-1.5 text-blue-500 hover:bg-blue-50 rounded-lg transition-colors"><Edit2 size={12} /></button>
-                            <button onClick={() => handleDelete(record as FinancialRecord)} className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"><Trash2 size={12} /></button>
-                        </div>
-                        )}
+                        {record.canEdit && !isAuditor && (() => {
+                          const locked = isDateLocked(record.date, lockDate, currentUser.role);
+                          if (locked && !isAdmin) {
+                            return (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-1">
+                                <Lock size={10} /> Locked
+                              </span>
+                            );
+                          }
+                          return (
+                            <div className="flex space-x-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity mt-1">
+                              {!locked && (
+                                <button onClick={() => onEditTransaction(record as FinancialRecord)} className="p-1.5 text-blue-500 hover:bg-blue-50 rounded-lg transition-colors"><Edit2 size={12} /></button>
+                              )}
+                              {isAdmin && (
+                                <button onClick={() => handleDelete(record as FinancialRecord)} className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"><Trash2 size={12} /></button>
+                              )}
+                            </div>
+                          );
+                        })()}
                     </div>
                 </div>
              ))})()}
@@ -486,16 +505,30 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
                                  <p className={`text-sm font-black ${r.type === 'INCOME' ? 'text-emerald-600' : 'text-red-600'}`}>
                                     {r.type === 'INCOME' ? '+' : '-'}{formatCurrency(r.amount)}
                                  </p>
-                                 {(!r.id.startsWith('m-') && !r.id.startsWith('h-')) && (
-                                 <div className="flex flex-col space-y-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
-                                    <button onClick={() => onEditTransaction(r as FinancialRecord)} className="text-blue-500 hover:bg-blue-100 p-1.5 rounded-lg transition-colors">
-                                       <Edit2 size={14} />
-                                    </button>
-                                    <button onClick={() => handleDelete(r as FinancialRecord)} className="text-red-500 hover:bg-red-100 p-1.5 rounded-lg transition-colors">
-                                       <Trash2 size={14} />
-                                    </button>
-                                 </div>
-                                 )}
+                                 {(!r.id.startsWith('m-') && !r.id.startsWith('h-')) && !isAuditor && (() => {
+                                   const locked = isDateLocked(r.date, lockDate, currentUser.role);
+                                   if (locked && !isAdmin) {
+                                     return (
+                                       <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                         <Lock size={11} />
+                                       </span>
+                                     );
+                                   }
+                                   return (
+                                     <div className="flex flex-col space-y-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                                       {!locked && (
+                                         <button onClick={() => onEditTransaction(r as FinancialRecord)} className="text-blue-500 hover:bg-blue-100 p-1.5 rounded-lg transition-colors">
+                                            <Edit2 size={14} />
+                                         </button>
+                                       )}
+                                       {isAdmin && (
+                                         <button onClick={() => handleDelete(r as FinancialRecord)} className="text-red-500 hover:bg-red-100 p-1.5 rounded-lg transition-colors">
+                                            <Trash2 size={14} />
+                                         </button>
+                                       )}
+                                     </div>
+                                   );
+                                 })()}
                               </div>
                            </div>
                         ))}
@@ -507,7 +540,9 @@ const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ state, refreshState
         )}
       </div>
 
-      <button onClick={onAddTransaction} className="fixed bottom-24 right-4 bg-slate-900 dark:bg-white text-white dark:text-black p-4 rounded-full shadow-xl z-20 active:scale-90 transition-transform"><Plus size={24} /></button>
+      {!isAuditor && (
+        <button onClick={onAddTransaction} className="fixed bottom-24 right-4 bg-slate-900 dark:bg-white text-white dark:text-black p-4 rounded-full shadow-xl z-20 active:scale-90 transition-transform"><Plus size={24} /></button>
+      )}
     </div>
   );
 };

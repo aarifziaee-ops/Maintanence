@@ -118,4 +118,39 @@ export const appStateMetadata = pgTable('app_state_metadata', {
   parking2WEffectiveMonth: text('parking_2w_effective_month').notNull().default('2027-01'),
   invoiceStartMonth: text('invoice_start_month').notNull().default('2027-01'),
   lastInvoiceSeq: integer('last_invoice_seq').notNull().default(0),
+  lockBeforeDate: text('lock_before_date').notNull().default(''),
 });
+
+export const appUsers = pgTable('app_users', {
+  id: text('id').primaryKey(),
+  username: text('username').notNull().unique(),
+  fullName: text('full_name').notNull(),
+  designation: text('designation').default(''),
+  role: text('role').notNull(), // ADMIN | MANAGER | AUDITOR | SECURITY
+  passwordHash: text('password_hash').notNull(),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: text('created_at').notNull(),
+  lastLoginAt: text('last_login_at'),
+});
+
+export const appSessions = pgTable('app_sessions', {
+  tokenHash: text('token_hash').primaryKey(),
+  userId: text('user_id').notNull(),
+  createdAt: real('created_at').notNull(),
+  expiresAt: real('expires_at').notNull(),
+});
+
+export const activityLogs = pgTable('activity_logs', {
+  id: serial('id').primaryKey(),
+  timestamp: real('timestamp').notNull(),
+  date: text('date').notNull(),
+  userId: text('user_id').notNull(),
+  username: text('username').notNull(),
+  userFullName: text('user_full_name').notNull(),
+  userRole: text('user_role').notNull(),
+  action: text('action').notNull(),
+  entityType: text('entity_type').notNull(),
+  entityId: text('entity_id').default(''),
+  summary: text('summary').notNull(),
+});
+

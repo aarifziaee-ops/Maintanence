@@ -1,15 +1,16 @@
 
 import React, { useState, useMemo, useRef } from 'react';
-import { AppState, Flat } from '../types';
+import { AppState, Flat, UserProfile } from '../types';
 import { updateFlatDetails, bulkUpdateFlatsParking, getBillingSettings } from '../services/storageService';
 import { downloadParkingStickerSampleCsv } from '../utils/helpers';
 import { TOTAL_4W_STICKERS } from '../constants';
-import { Search, Building, User, Phone, Mail, Save, ArrowLeft, Bike, Car, Home, LayoutDashboard, List, PieChart as PieIcon, Edit2, Tag, AlertTriangle, Upload, Download, CheckCircle2, X } from 'lucide-react';
+import { Search, Building, User, Phone, Mail, Save, ArrowLeft, Bike, Car, Home, LayoutDashboard, List, PieChart as PieIcon, Edit2, Tag, AlertTriangle, Upload, Download, CheckCircle2, X, Lock } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
 
 interface FlatMasterProps {
   state: AppState;
   refreshState: (newState: AppState) => void;
+  currentUser: UserProfile;
 }
 
 const formatSingleVehicleNo = (raw: string): string => {
@@ -40,7 +41,8 @@ const formatVehicleInputLive = (val: string): string => {
     .join(',');
 };
 
-const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
+const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState, currentUser }) => {
+  const isAuditor = currentUser.role === 'AUDITOR';
   const [viewMode, setViewMode] = useState<'DASHBOARD' | 'LIST' | 'PARKING_SETUP'>('LIST');
   const [selectedFlatId, setSelectedFlatId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -271,6 +273,7 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
   };
 
   const commitBulkSave = (forceWithDuplicates = false) => {
+    if (isAuditor) return;
     const editEntries = Object.entries(bulkEdits);
     if (editEntries.length === 0) {
       setBulkStatus({ type: 'warning', text: 'No unsaved changes in the table.' });
@@ -525,8 +528,8 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                {filteredFlats.map(flat => (
                  <div
                    key={flat.id}
-                   className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col group cursor-pointer"
-                   onClick={() => handleSelectFlat(flat)}
+                   className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col group ${isAuditor ? '' : 'cursor-pointer'}`}
+                   onClick={() => { if (!isAuditor) handleSelectFlat(flat); }}
                  >
                     {/* Card Header (Flat & Status + 2W Sticker) */}
                     <div className="bg-slate-50 dark:bg-slate-800/50 p-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center gap-2">
@@ -651,11 +654,13 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                     </div>
 
                     {/* Card Footer */}
-                    <div className="px-4 py-3 bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center opacity-0 group-hover:opacity-100 transition-opacity">
-                       <span className="text-[10px] font-bold text-blue-500 uppercase flex items-center">
-                          Tap to Edit <Edit2 size={10} className="ml-1" />
-                       </span>
-                    </div>
+                    {!isAuditor && (
+                      <div className="px-4 py-3 bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center opacity-0 group-hover:opacity-100 transition-opacity">
+                         <span className="text-[10px] font-bold text-blue-500 uppercase flex items-center">
+                            Tap to Edit <Edit2 size={10} className="ml-1" />
+                         </span>
+                      </div>
+                    )}
                  </div>
                ))}
              </div>
@@ -1076,33 +1081,41 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
               <Download size={14} />
               <span>CSV Template</span>
             </button>
-            <div className="relative">
-              <input
-                ref={parkingCsvRef}
-                type="file"
-                accept=".csv"
-                onChange={handleParkingCsvUpload}
-                className="hidden"
-                id="parking-2w-csv"
-              />
-              <label
-                htmlFor="parking-2w-csv"
-                className="flex items-center space-x-1.5 px-3 py-2 rounded-lg bg-slate-800 dark:bg-black text-white text-xs font-bold cursor-pointer hover:bg-slate-900"
-              >
-                <Upload size={14} />
-                <span>Upload CSV</span>
-              </label>
-            </div>
-            <button
-              type="button"
-              onClick={() => commitBulkSave(false)}
-              className={`flex items-center space-x-1.5 px-4 py-2 rounded-lg text-xs font-black text-white shadow-sm transition-colors ${
-                unsavedCount > 0 ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-400 dark:bg-slate-700'
-              }`}
-            >
-              <Save size={14} />
-              <span>Save Changes{unsavedCount > 0 ? ` (${unsavedCount})` : ''}</span>
-            </button>
+            {isAuditor ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 text-xs font-bold">
+                <Lock size={13} /> Read-Only Access
+              </span>
+            ) : (
+              <>
+                <div className="relative">
+                  <input
+                    ref={parkingCsvRef}
+                    type="file"
+                    accept=".csv"
+                    onChange={handleParkingCsvUpload}
+                    className="hidden"
+                    id="parking-2w-csv"
+                  />
+                  <label
+                    htmlFor="parking-2w-csv"
+                    className="flex items-center space-x-1.5 px-3 py-2 rounded-lg bg-slate-800 dark:bg-black text-white text-xs font-bold cursor-pointer hover:bg-slate-900"
+                  >
+                    <Upload size={14} />
+                    <span>Upload CSV</span>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => commitBulkSave(false)}
+                  className={`flex items-center space-x-1.5 px-4 py-2 rounded-lg text-xs font-black text-white shadow-sm transition-colors ${
+                    unsavedCount > 0 ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-400 dark:bg-slate-700'
+                  }`}
+                >
+                  <Save size={14} />
+                  <span>Save Changes{unsavedCount > 0 ? ` (${unsavedCount})` : ''}</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -1172,17 +1185,19 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                       <input
                         type="checkbox"
                         checked={eff.parking2WActive}
+                        disabled={isAuditor}
                         onChange={(e) => updateBulkRow(flat, { parking2WActive: e.target.checked })}
-                        className="w-4 h-4 accent-amber-500 cursor-pointer"
+                        className="w-4 h-4 accent-amber-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                       />
                     </td>
                     <td className="py-2.5 px-3">
                       <input
                         type="text"
                         value={eff.parking2WStickerNo}
+                        disabled={isAuditor}
                         onChange={(e) => updateBulkRow(flat, { parking2WStickerNo: e.target.value })}
                         placeholder="e.g. S-001"
-                        className={`w-28 px-2 py-1.5 rounded-lg border font-mono font-bold uppercase text-xs outline-none ${
+                        className={`w-28 px-2 py-1.5 rounded-lg border font-mono font-bold uppercase text-xs outline-none disabled:opacity-70 ${
                           isDup
                             ? 'border-red-500 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
                             : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white'
@@ -1193,25 +1208,28 @@ const FlatMaster: React.FC<FlatMasterProps> = ({ state, refreshState }) => {
                       <input
                         type="text"
                         value={eff.vehicle2WNumbers}
+                        disabled={isAuditor}
                         onChange={(e) => updateBulkRow(flat, { vehicle2WNumbers: formatVehicleInputLive(e.target.value) })}
                         placeholder="MH01-AB-1234"
-                        className="w-36 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono uppercase text-xs text-slate-900 dark:text-white outline-none"
+                        className="w-36 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono uppercase text-xs text-slate-900 dark:text-white outline-none disabled:opacity-70"
                       />
                     </td>
                     <td className="py-2.5 px-3">
                       <input
                         type="month"
                         value={eff.parking2WStartMonth}
+                        disabled={isAuditor}
                         onChange={(e) => updateBulkRow(flat, { parking2WStartMonth: e.target.value })}
-                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white outline-none"
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white outline-none disabled:opacity-70"
                       />
                     </td>
                     <td className="py-2.5 px-3">
                       <input
                         type="month"
                         value={eff.parking2WEndMonth}
+                        disabled={isAuditor}
                         onChange={(e) => updateBulkRow(flat, { parking2WEndMonth: e.target.value })}
-                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white outline-none"
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white outline-none disabled:opacity-70"
                       />
                     </td>
                   </tr>

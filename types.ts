@@ -53,6 +53,7 @@ export interface BillingSettings {
   parking2WEffectiveMonth: string; // e.g. '2027-01'
   invoiceStartMonth: string;       // e.g. '2027-01'
   lastInvoiceSeq?: number;
+  lockBeforeDate?: string;         // Optional YYYY-MM-DD freeze date
 }
 
 export interface Transaction {
@@ -128,4 +129,32 @@ export interface AppState {
   outstandingBalances?: { id: number, flatId: string, month: string, amount: number }[];
 }
 
-export type ViewState = 'DASHBOARD' | 'PAYMENT' | 'FLATS' | 'ACCOUNTS' | 'REPORTS' | 'UNPAID_LIST' | 'SETTINGS' | 'HALL_BOOKING' | 'VENDORS';
+export type UserRole = 'ADMIN' | 'MANAGER' | 'AUDITOR' | 'SECURITY';
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  fullName: string;
+  designation?: string;
+  role: UserRole;
+  isActive: boolean;
+  createdAt: string;
+  lastLoginAt?: string | null;
+}
+
+export interface ActivityLogEntry {
+  id: number;
+  timestamp: number;
+  date: string;
+  userId: string;
+  username: string;
+  userFullName: string;
+  userRole: UserRole | string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  summary: string;
+}
+
+export type ViewState = 'DASHBOARD' | 'PAYMENT' | 'FLATS' | 'ACCOUNTS' | 'REPORTS' | 'UNPAID_LIST' | 'SETTINGS' | 'HALL_BOOKING' | 'VENDORS' | 'SECURITY_PARKING';
+
